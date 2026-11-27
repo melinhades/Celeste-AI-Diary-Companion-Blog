@@ -105,3 +105,11 @@ blog-ui/celeste-sounds-opt/trial/
 
 ### 嵌套仓库：GitHub Profile 用单独 clone 维护，不能作为子目录提交 ###
 github-profile/melinhades/
+
+### 求职私事：面试话术 / 简历对照 / 自述，不进公开仓库 ###
+docs/面试应答手册.md
+docs/自我介绍.md
+docs/测试体系.md
+
+### 本地 Agent 工作数据（记忆、任务日志），与项目源码无关 ###
+.workbuddy/

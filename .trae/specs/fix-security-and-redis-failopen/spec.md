@@ -516,4 +516,3 @@ blog.cache.open-duration-ms=${BLOG_CACHE_OPEN_DURATION_MS:30000}
 * 是否同意草莓籽奖励采用服务端 6 小时 Redis 冷却，Redis 故障时返回 503 而不是 fail-open。
 
 * 确认后按 `tasks.md` 顺序执行：Phase 1 先做并验证，再进入 Phase 2；不提交代码。
-
