@@ -50,27 +50,30 @@ public class UserController {
     }
 
     /**
-     * 设置/清空用户自定义 AI API Key
-     * 空串 → 清空（回退系统默认 Key）；非空 → 写入；前后 trim
-     * 不校验 Key 格式（各家 AI 厂商 Key 前缀不同，服务端不做假设）；调用方传脏数据只会在真正请求上游时报 401/402
+     * 设置/清空用户自定义 AI 配置（OpenAI 兼容端点）
+     * apiKey 空串 → 全部清空并回退系统默认；baseUrl 空串 → 用服务商默认地址；
+     * model 空串 → 用系统主模型。baseUrl 由服务端校验 http(s) 且默认禁止内网地址。
      */
     @PutMapping("api-key")
     public Result updateApiKey(@RequestHeader("Authorization") String token,
                                @RequestBody java.util.Map<String, String> body) {
         String key = (body == null) ? null : body.get("apiKey");
-        return sysUserService.updateApiKey(token, key);
+        String baseUrl = (body == null) ? null : body.get("baseUrl");
+        String model = (body == null) ? null : body.get("model");
+        return sysUserService.updateApiKey(token, key, baseUrl, model);
     }
 
     /**
-     * 测试待安装的自定义 API Key 是否可用（不落库）
+     * 测试待安装的 Key / 端点是否可用（不落库）
      * 前端在“测试并安装”时先调用本接口，通过后才 PUT 保存并播放安装成功过场
      */
     @PostMapping("api-key/test")
     public Result testApiKey(@RequestHeader("Authorization") String token,
                              @RequestBody java.util.Map<String, String> body) {
         String key = (body == null) ? null : body.get("apiKey");
+        String baseUrl = (body == null) ? null : body.get("baseUrl");
         String model = (body == null) ? null : body.get("model");
-        return sysUserService.testApiKey(token, key, model);
+        return sysUserService.testApiKey(token, key, baseUrl, model);
     }
 
     /**

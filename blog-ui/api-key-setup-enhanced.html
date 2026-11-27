@@ -233,13 +233,25 @@
                  @click="pick('custom')">
                 <span class="opt-radio" v-if="choice === 'custom'">●</span>
                 <div class="opt-title">使用我自己的 API Key</div>
-                <div class="opt-desc">支持 SiliconFlow / 阿里云百炼 / DeepSeek / OpenAI 兼容端点</div>
+                <div class="opt-desc">任意 OpenAI 兼容端点，地址和 Key 都由你决定</div>
                 <input v-if="choice === 'custom'"
                        class="key-input" type="password"
                        v-model="apiKey"
                        @click.stop
                        placeholder="粘贴你的 API Key">
                 <div v-if="choice === 'custom'" class="api-example">sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxx</div>
+                <input v-if="choice === 'custom'"
+                       class="key-input" type="url"
+                       v-model="apiBaseUrl"
+                       @click.stop
+                       placeholder="Base URL（可留空，默认 SiliconFlow）">
+                <div v-if="choice === 'custom'" class="api-example">例如 https://api.openai.com/v1 · https://api.deepseek.com/v1</div>
+                <div v-if="choice === 'custom'" class="test-hint">默认只允许公网 http(s) 端点；本地 Ollama 需服务端开启 ai.allow-private-base-url=true</div>
+                <input v-if="choice === 'custom' && models.length === 0"
+                       class="key-input" type="text"
+                       v-model="manualModel"
+                       @click.stop
+                       placeholder="模型 ID（可选，端点不返回列表时手填）">
                 <div v-if="choice === 'custom' && fetchingModels" class="test-progress" style="margin-top:12px;">
                     <span class="spinner"></span>拉取可用模型中…
                 </div>
@@ -770,6 +782,8 @@
           setup() {
               const choice = ref('default');
               const apiKey = ref('');
+              const apiBaseUrl = ref('');
+              const manualModel = ref('');
               const saving = ref(false);
               const testing = ref(false);
               const errMsg = ref('');
@@ -780,6 +794,8 @@
               const fetchingModels = ref(false);
               const modelDropdownOpen = ref(false);
               let pendingKey = '';
+              let pendingBaseUrl = '';
+              let fetchTimer = null;
 
               // 模型分组逻辑
               const recommendedModels = computed(() => {
@@ -810,22 +826,29 @@
                   else { location.href = 'index.html'; }
               }
 
-              async function fetchModels(k) {
+              async function fetchModels(k, b) {
                   fetchingModels.value = true;
                   errMsg.value = '';
                   try {
-                      const saved = await api('/users/api-key', 'PUT', { apiKey: k });
-                      if (!saved.success) { showErr(saved.msg || '保存失败'); return; }
-                      const test = await api('/users/api-key/test', 'POST', { apiKey: k }, 35000);
+                      const test = await api('/users/api-key/test', 'POST', { apiKey: k, baseUrl: b }, 35000);
+                      if (!test.success) {
+                          models.value = [];
+                          showErr(test.msg || '连接失败，请检查 Base URL 与 API Key');
+                          return;
+                      }
                       models.value = (test.data && test.data.models) || [];
                       pendingKey = k;
+                      pendingBaseUrl = b;
                       if (models.value.length > 0) {
-                          pickedModel.value = models.value[0];
+                          pickedModel.value = manualModel.value.trim() || models.value[0];
                           fetchingModels.value = false;
                           const count = models.value.length;
                           await speak(count > 10 
                               ? `哇，这个 Key 有 ${count} 个模型！我帮你挑了几个常用的。`
                               : `目前有 ${count} 个模型，你想选哪个？`, '可爱');
+                      } else if (manualModel.value.trim()) {
+                          fetchingModels.value = false;
+                          await speak('端点没有返回模型列表，我会用你填的模型测试。', '平静');
                       } else {
                           showErr('没有获取到可用模型');
                       }
@@ -836,10 +859,16 @@
                   }
               }
 
-              watch(apiKey, (val) => {
-                  if (val.trim().length >= 10 && !fetchingModels.value && models.value.length === 0) {
-                      fetchModels(val.trim());
-                  }
+              watch([apiKey, apiBaseUrl], ([k, b]) => {
+                  const key = k.trim();
+                  const base = b.trim();
+                  if (key.length < 10) return;
+                  if (base && !/^https?:\/\//i.test(base)) return;
+                  if (fetchingModels.value) return;
+                  if (key === pendingKey && base === pendingBaseUrl && models.value.length > 0) return;
+                  models.value = [];
+                  if (fetchTimer) clearTimeout(fetchTimer);
+                  fetchTimer = setTimeout(() => fetchModels(key, base), 700);
               });
 
               function pickModel(m) {
@@ -849,8 +878,8 @@
 
               async function testModel() {
                   if (testing.value) return;
-                  if (!pickedModel.value) { showErr('请先选择一个模型'); return; }
-                  const m = pickedModel.value;
+                  const m = (pickedModel.value || manualModel.value.trim());
+                  if (!m) { showErr('请先选择一个模型'); return; }
                   testing.value = true;
                   errMsg.value = '';
 
@@ -861,11 +890,11 @@
 
                   try {
                       await anim.ready;
-                      const resultPromise = api('/users/api-key/test', 'POST', { apiKey: pendingKey, model: m }, 35000);
+                      const resultPromise = api('/users/api-key/test', 'POST', { apiKey: pendingKey, baseUrl: pendingBaseUrl, model: m }, 35000);
                       const result = await resultPromise;
                       anim.hold();
                       if (result.success) {
-                          await api('/users/api-key', 'PUT', { apiKey: pendingKey, model: m });
+                          await api('/users/api-key', 'PUT', { apiKey: pendingKey, baseUrl: pendingBaseUrl, model: m });
                           anim.succeed();
                           // 先等整段测试完成动画彻底播完，再让 Madeline 说话（气泡已抬到黑幕之上，看得见）
                           await anim.done;
@@ -907,7 +936,7 @@
                   if (!token) { showErr('登录态丢失，请重新注册或登录'); saving.value = false; return; }
 
                   try {
-                      const res = await api('/users/api-key', 'PUT', { apiKey: '' });
+                      const res = await api('/users/api-key', 'PUT', { apiKey: '', baseUrl: '', model: '' });
                       saving.value = false;
                       if (res.success) {
                           location.href = 'index.html';
@@ -923,9 +952,14 @@
               async function installCustom() {
                   if (models.value.length === 0) {
                       const k = apiKey.value.trim();
+                      const b = apiBaseUrl.value.trim();
                       if (!k) { showErr('请填入 API Key 或选择"使用系统默认"'); return; }
                       if (k.length < 10) { showErr('API Key 看起来太短，请检查'); return; }
-                      await fetchModels(k);
+                      if (b && !/^https?:\/\//i.test(b)) { showErr('Base URL 需要以 http:// 或 https:// 开头'); return; }
+                      pendingKey = k;
+                      pendingBaseUrl = b;
+                      if (manualModel.value.trim()) { await testModel(); return; }
+                      await fetchModels(k, b);
                       return;
                   }
                   await testModel();
@@ -936,7 +970,7 @@
                   const token = localStorage.getItem('token');
                   if (!token) { location.href = 'login.html'; return; }
                   try {
-                      await api('/users/api-key', 'PUT', { apiKey: '' });
+                      await api('/users/api-key', 'PUT', { apiKey: '', baseUrl: '', model: '' });
                   } finally {
                       saving.value = false;
                       location.href = 'index.html';
@@ -950,7 +984,7 @@
               });
 
               return { 
-                  choice, apiKey, saving, testing, errMsg, errKey, pick, save, skip,
+                  choice, apiKey, apiBaseUrl, manualModel, saving, testing, errMsg, errKey, pick, save, skip,
                   stage, models, pickedModel, pickModel, testModel, goIndex, 
                   recommendedModels, otherModels, fetchingModels, modelDropdownOpen
               };

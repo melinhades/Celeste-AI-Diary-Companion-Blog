@@ -270,8 +270,8 @@ public class SysUserServiceImpl implements SysUserService {
         return Result.success(data);
     }
 
-    /** 设置或清空用户自定义 AI API Key。空串/null → 清空回退系统默认 */
-    public Result updateApiKey(String token, String apiKey) {
+    /** 设置或清空用户自定义 AI 配置。Key 为空 → 全部清空；Base URL 为空 → 用服务商默认端点 */
+    public Result updateApiKey(String token, String apiKey, String baseUrl, String model) {
         SysUser loginUser = tokenService.checkToken(token);
         if (loginUser == null) {
             return Result.fail(ErrorCode.TOKEN_ERROR.getCode(), ErrorCode.TOKEN_ERROR.getMsg());
@@ -280,20 +280,41 @@ public class SysUserServiceImpl implements SysUserService {
         if (val != null && val.length() > 128) val = val.substring(0, 128);
         // 128 上限：主流 AI 厂商 Key 都在 40~80 字符内，给 128 足够
 
-        // 保存时探测服务商：Key 与 provider 一起落库，全局调用据此选择端点/模型
+        String rawBase = baseUrl == null ? null : baseUrl.trim();
+        String safeBase = aiClient.sanitizeBaseUrl(rawBase);
+        if (rawBase != null && !rawBase.isEmpty() && safeBase == null) {
+            return Result.fail(ErrorCode.PARAMS_ERROR.getCode(),
+                    "Base URL 不合法：只支持 http(s)://，且不能指向本机或内网");
+        }
+        String modelVal = model == null ? null : model.trim();
+        if (modelVal != null && modelVal.length() > 128) modelVal = modelVal.substring(0, 128);
+
         String provider = null;
         if (val != null && !val.isEmpty()) {
-            AiClient.KeyProbe probe = aiClient.probeKey(val);
-            if (probe.error != null) {
-                return Result.fail(ErrorCode.PARAMS_ERROR.getCode(), probe.error);
+            // 有自定义端点且已选定模型：直接做最小 chat 探测，兼容没有 /models 的端点；
+            // 否则沿用旧的 SiliconFlow / DeepSeek 自动识别或自定义端点 /models 探测
+            if (safeBase != null && modelVal != null && !modelVal.isEmpty()) {
+                String err = aiClient.testKeyModel(val, "custom", modelVal, safeBase);
+                if (err != null) {
+                    return Result.fail(ErrorCode.PARAMS_ERROR.getCode(), err);
+                }
+                provider = "custom";
+            } else {
+                AiClient.KeyProbe probe = aiClient.probeKey(val, safeBase);
+                if (probe.error != null) {
+                    return Result.fail(ErrorCode.PARAMS_ERROR.getCode(), probe.error);
+                }
+                provider = probe.provider;
             }
-            provider = probe.provider;
         }
 
+        boolean clearing = val == null || val.isEmpty();
         LambdaUpdateWrapper<SysUser> uw = new LambdaUpdateWrapper<>();
         uw.eq(SysUser::getId, loginUser.getId());
-        uw.set(SysUser::getApiKey, (val == null || val.isEmpty()) ? null : val);
-        uw.set(SysUser::getApiProvider, provider);
+        uw.set(SysUser::getApiKey, clearing ? null : val);
+        uw.set(SysUser::getApiProvider, clearing ? null : provider);
+        uw.set(SysUser::getApiBaseUrl, clearing ? null : safeBase);
+        uw.set(SysUser::getApiModel, clearing ? null : (modelVal == null || modelVal.isEmpty() ? null : modelVal));
         sysUserMapper.update(null, uw);
 
         SysUser fresh = sysUserMapper.selectById(loginUser.getId());
@@ -301,12 +322,15 @@ public class SysUserServiceImpl implements SysUserService {
 
         java.util.Map<String, Object> data = new java.util.HashMap<>();
         data.put("hasApiKey", fresh.getApiKey() != null && !fresh.getApiKey().isEmpty());
+        data.put("apiBaseUrl", fresh.getApiBaseUrl());
+        data.put("apiModel", fresh.getApiModel());
+        data.put("provider", fresh.getApiProvider());
         return Result.success(data);
     }
 
-    /** 用待安装的 Key 做一次上游探测，成功后前端才保存并播放安装动画；附带可用模型列表供挑选 */
+    /** 用待安装的 Key / 端点做一次上游探测，成功后前端才保存并播放安装动画；附带可用模型列表供挑选 */
     @Override
-    public Result testApiKey(String token, String apiKey, String model) {
+    public Result testApiKey(String token, String apiKey, String baseUrl, String model) {
         SysUser loginUser = tokenService.checkToken(token);
         if (loginUser == null) {
             return Result.fail(ErrorCode.TOKEN_ERROR.getCode(), ErrorCode.TOKEN_ERROR.getMsg());
@@ -318,37 +342,48 @@ public class SysUserServiceImpl implements SysUserService {
         if (val.length() > 128) {
             return Result.fail(ErrorCode.PARAMS_ERROR.getCode(), "API Key 过长");
         }
+        String rawBase = baseUrl == null ? null : baseUrl.trim();
+        String safeBase = aiClient.sanitizeBaseUrl(rawBase);
+        if (rawBase != null && !rawBase.isEmpty() && safeBase == null) {
+            return Result.fail(ErrorCode.PARAMS_ERROR.getCode(),
+                    "Base URL 不合法：只支持 http(s)://，且不能指向本机或内网");
+        }
         String m = model == null ? null : model.trim();
         java.util.Map<String, Object> data = new java.util.HashMap<>();
         if (m != null && !m.isEmpty()) {
-            // 指定模型探测：provider 取已落库的（Key 已保存），取不到再现场探测
-            SysUser fresh = sysUserMapper.selectById(loginUser.getId());
-            String provider = fresh == null ? null : fresh.getApiProvider();
-            if (provider == null || provider.isEmpty()) {
-                AiClient.KeyProbe probe = aiClient.probeKey(val);
-                if (probe.error != null) {
-                    return Result.fail(ErrorCode.PARAMS_ERROR.getCode(), probe.error);
+            // 指定模型探测：有自定义端点就直接用；否则取已落库的 provider，取不到再现场探测
+            String provider = (safeBase != null) ? "custom" : null;
+            if (provider == null) {
+                SysUser fresh = sysUserMapper.selectById(loginUser.getId());
+                provider = fresh == null ? null : fresh.getApiProvider();
+                if (provider == null || provider.isEmpty()) {
+                    AiClient.KeyProbe probe = aiClient.probeKey(val, null);
+                    if (probe.error != null) {
+                        return Result.fail(ErrorCode.PARAMS_ERROR.getCode(), probe.error);
+                    }
+                    provider = probe.provider;
                 }
-                provider = probe.provider;
             }
-            String err = aiClient.testKeyModel(val, provider, m);
+            String err = aiClient.testKeyModel(val, provider, m, safeBase);
             if (err != null) {
                 return Result.fail(ErrorCode.PARAMS_ERROR.getCode(), err);
             }
             data.put("hasApiKey", true);
+            data.put("provider", provider);
             return Result.success(data);
         }
-        AiClient.KeyProbe probe = aiClient.probeKey(val);
+        AiClient.KeyProbe probe = aiClient.probeKey(val, safeBase);
         if (probe.error != null) {
             return Result.fail(ErrorCode.PARAMS_ERROR.getCode(), probe.error);
         }
         data.put("hasApiKey", true);
         data.put("provider", probe.provider);
-        data.put("models", aiClient.listModels(val, probe.provider));
+        data.put("apiBaseUrl", safeBase);
+        data.put("models", aiClient.listModels(val, probe.provider, safeBase));
         return Result.success(data);
     }
 
-    /** 查询当前用户 API Key 配置状态（只返回布尔，不返回明文） */
+    /** 查询当前用户 AI 配置状态（只返回布尔/端点/模型，不返回 Key 明文） */
     public Result apiKeyStatus(String token) {
         SysUser loginUser = tokenService.checkToken(token);
         if (loginUser == null) {
@@ -358,6 +393,9 @@ public class SysUserServiceImpl implements SysUserService {
         boolean has = fresh.getApiKey() != null && !fresh.getApiKey().trim().isEmpty();
         java.util.Map<String, Object> data = new java.util.HashMap<>();
         data.put("hasApiKey", has);
+        data.put("apiBaseUrl", fresh.getApiBaseUrl());
+        data.put("apiModel", fresh.getApiModel());
+        data.put("provider", fresh.getApiProvider());
         return Result.success(data);
     }
 }

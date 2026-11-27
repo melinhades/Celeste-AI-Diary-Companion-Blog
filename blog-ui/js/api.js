@@ -3,9 +3,23 @@ const BASE_URL = (location.hostname === 'localhost' || location.hostname === '12
     ? 'http://localhost:8888'
     : 'https://api.instapix.icu';
 
+function newClientMsgId() {
+    try {
+        if (window.crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    } catch (e) { /* 老浏览器回落 */ }
+    return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+
 function api(path, method, body, timeoutMs) {
+    method = (method || 'GET').toUpperCase();
+    // 聊天发送自动带客户端消息 ID：后端用它做弱网重试/双击幂等
+    if (method === 'POST' && path.split('?')[0] === '/chat'
+        && body && typeof body === 'object' && !Array.isArray(body)
+        && body.content && !body.clientMsgId) {
+        body = Object.assign({}, body, { clientMsgId: newClientMsgId() });
+    }
     const options = {
-        method: method || 'GET',
+        method: method,
         headers: { 'Content-Type': 'application/json' }
     };
     const token = localStorage.getItem('token');

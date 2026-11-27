@@ -84,6 +84,8 @@ public class SchemaInitializer implements ApplicationRunner {
             {"ms_sys_user", "signature", "VARCHAR(255) DEFAULT NULL"},
             {"ms_sys_user", "api_key", "VARCHAR(128) DEFAULT NULL"},
             {"ms_sys_user", "api_provider", "VARCHAR(20) DEFAULT NULL"},
+            {"ms_sys_user", "api_base_url", "VARCHAR(255) DEFAULT NULL"},
+            {"ms_sys_user", "api_model", "VARCHAR(128) DEFAULT NULL"},
             {"ms_diary", "type", "VARCHAR(16) NOT NULL DEFAULT 'day'"},
             {"ms_notification", "anonymous", "TINYINT NOT NULL DEFAULT 0"},
     };

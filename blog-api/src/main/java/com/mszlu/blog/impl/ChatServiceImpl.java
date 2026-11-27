@@ -23,11 +23,13 @@ import com.mszlu.blog.vo.params.ChatMessageVo;
 import com.mszlu.blog.vo.params.ChatParam;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @Slf4j
@@ -50,12 +52,32 @@ public class ChatServiceImpl implements ChatService {
     private DiaryService diaryService;
     @Autowired
     private AiClient aiClient;
+    @Autowired
+    private RedisTemplate<String, String> redisTemplate;
+
+    /** acquireIdem 的重复哨兵：同一个 clientMsgId 已有请求在处理 */
+    private static final String IDEM_DUPLICATE = "__duplicate__";
 
     @Override
     public Result chat(ChatParam param) {
+        if (param == null) {
+            return Result.fail(400, "参数错误");
+        }
         SysUser user = UserThreadLocal.get();
+        if (user == null) {
+            return Result.fail(403, "未登录，请先登录");
+        }
         String userId = user.getId();
         String content = param.getContent();
+        if (content == null || content.trim().isEmpty()) {
+            return Result.fail(400, "说点什么吧");
+        }
+
+        // 0. 弱网/双击幂等：同一个 clientMsgId 只放行一次；Redis 抖动时降级为不限流
+        String idemKey = acquireIdem(userId, param.getClientMsgId());
+        if (IDEM_DUPLICATE.equals(idemKey)) {
+            return Result.fail(429, "上一条还在处理中，别急～");
+        }
 
         // 1. 人设 + 记忆检索
         Persona persona = personaService.getActive(userId);
@@ -85,6 +107,7 @@ public class ChatServiceImpl implements ChatService {
         // 3. 调 AI（JSON 模式：回复 + 情绪一起给）
         String raw = aiClient.chat(messages, true);
         if (raw == null) {
+            releaseIdem(idemKey);
             return Result.fail(500, "它这会儿不想说话（AI 调用失败），稍后再试");
         }
         String reply = raw.trim();
@@ -219,5 +242,39 @@ public class ChatServiceImpl implements ChatService {
         message.setContent(content);
         message.setCreateDate(createDate);
         chatMessageMapper.insert(message);
+    }
+
+    /**
+     * 弱网 / 双击幂等：同一个 clientMsgId 在 120 秒内只放行一次。
+     * 返回 null = 未启用或 Redis 异常（降级放行）；返回哨兵 = 重复请求。
+     */
+    private String acquireIdem(String userId, String rawClientMsgId) {
+        String cid = sanitizeClientMsgId(rawClientMsgId);
+        if (cid == null) return null;
+        String key = "chat:idem:" + userId + ":" + cid;
+        try {
+            Boolean first = redisTemplate.opsForValue()
+                    .setIfAbsent(key, "1", 120, TimeUnit.SECONDS);
+            return Boolean.TRUE.equals(first) ? key : IDEM_DUPLICATE;
+        } catch (Exception e) {
+            log.warn("聊天幂等键写入失败，本次放行: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private void releaseIdem(String key) {
+        if (key == null || IDEM_DUPLICATE.equals(key)) return;
+        try {
+            redisTemplate.delete(key);
+        } catch (Exception e) {
+            log.warn("聊天幂等键释放失败（等待 TTL 自动过期）: {}", e.getMessage());
+        }
+    }
+
+    private String sanitizeClientMsgId(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim().replaceAll("[^A-Za-z0-9_-]", "");
+        if (s.isEmpty()) return null;
+        return s.length() > 64 ? s.substring(0, 64) : s;
     }
 }

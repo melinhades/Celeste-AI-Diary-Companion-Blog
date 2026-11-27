@@ -55,6 +55,10 @@ public class AiClient {
     @Value("${ai.api-key:}")
     private String apiKey;
 
+    /** 是否允许用户自定义端点指向本机/内网（默认 false 防 SSRF；本地 Ollama 可在 dev 打开） */
+    @Value("${ai.allow-private-base-url:false}")
+    private boolean allowPrivateBaseUrl;
+
     /** 独立 embedding 服务地址；未配置时回落 ai.base-url，保证换对话服务商不影响 RAG */
     @Value("${ai.embed-base-url:}")
     private String embedBaseUrl;
@@ -195,12 +199,74 @@ public class AiClient {
 
     /** 按用户服务商选择 chat 端点 */
     private String chatBaseOf(String resolvedKey, String explicitUserId) {
-        return isDeepseekUser(resolvedKey, explicitUserId) ? DEEPSEEK_BASE_URL : baseUrl;
+        SysUser u = userOf(explicitUserId);
+        if (isUserKey(u, resolvedKey)) {
+            String custom = sanitizeBaseUrl(u.getApiBaseUrl());
+            if (custom != null) return custom;
+            if ("deepseek".equalsIgnoreCase(u.getApiProvider())) return DEEPSEEK_BASE_URL;
+        }
+        return baseUrl;
     }
 
     /** 按用户服务商选择 chat 模型（DeepSeek 只有一个对话模型，忽略入参） */
     private String chatModelOf(String resolvedKey, String explicitUserId, String requested) {
-        return isDeepseekUser(resolvedKey, explicitUserId) ? DEEPSEEK_MODEL : requested;
+        SysUser u = userOf(explicitUserId);
+        if (isUserKey(u, resolvedKey)) {
+            if ("deepseek".equalsIgnoreCase(u.getApiProvider())) return DEEPSEEK_MODEL;
+            String own = u.getApiModel();
+            if (own != null && !own.trim().isEmpty()) return own.trim();
+        }
+        return requested;
+    }
+
+    /** resolvedKey 是否就是该用户自己配置的 Key */
+    private boolean isUserKey(SysUser u, String resolvedKey) {
+        return u != null && resolvedKey != null
+                && isKeyValid(u.getApiKey())
+                && u.getApiKey().trim().equals(resolvedKey);
+    }
+
+    /**
+     * 校验并规整用户填写的 OpenAI 兼容端点。
+     * 只接受 http(s)://host[/path]，不允许携带账号密码或 fragment；
+     * 默认拒绝本机/内网地址（SSRF），可用 ai.allow-private-base-url=true 放开。
+     * @return 规整后的地址（去掉尾部 /）；不合法返回 null
+     */
+    public String sanitizeBaseUrl(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 255) return null;
+        if (!s.startsWith("https://") && !s.startsWith("http://")) return null;
+        try {
+            URI u = URI.create(s);
+            String host = u.getHost();
+            if (host == null || host.isEmpty()) return null;
+            if (u.getUserInfo() != null || u.getFragment() != null) return null;
+            if (!allowPrivateBaseUrl && isPrivateHost(host)) return null;
+            while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+            return s;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private boolean isPrivateHost(String host) {
+        String h = host.toLowerCase();
+        if ("localhost".equals(h) || h.endsWith(".localhost")) return true;
+        if ("0.0.0.0".equals(h) || "::1".equals(h) || h.startsWith("127.")) return true;
+        if (h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.")) return true;
+        if (h.startsWith("172.")) {
+            String[] p = h.split("\\.");
+            if (p.length == 4) {
+                try {
+                    int n = Integer.parseInt(p[1]);
+                    if (n >= 16 && n <= 31) return true;
+                } catch (NumberFormatException ignored) {
+                    // 非 IPv4 形态，交给下方的 IPv6 判断
+                }
+            }
+        }
+        return h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:");
     }
 
     @Autowired(required = false)
@@ -238,8 +304,26 @@ public class AiClient {
      * 安装与保存自定义 Key 时共用，探测出的 provider 会随 Key 一起落库。
      */
     public KeyProbe probeKey(String key) {
+        return probeKey(key, null);
+    }
+
+    /**
+     * 探测 Key + 可选自定义端点是否可用。
+     * 自定义端点只做 GET /models 探测（不猜模型名）；未填端点时沿用旧逻辑自动识别 SiliconFlow / DeepSeek。
+     */
+    public KeyProbe probeKey(String key, String rawBaseUrl) {
         String k = key == null ? "" : key.trim();
         if (!isKeyValid(k)) return new KeyProbe(null, "请填入有效的 API Key");
+
+        boolean hasCustom = rawBaseUrl != null && !rawBaseUrl.trim().isEmpty();
+        String custom = sanitizeBaseUrl(rawBaseUrl);
+        if (hasCustom && custom == null) {
+            return new KeyProbe(null, "自定义地址不合法：只支持 http(s)://，且不能指向本机或内网");
+        }
+        if (custom != null) {
+            String err = probeModels(custom, k);
+            return err == null ? new KeyProbe("custom", null) : new KeyProbe(null, err);
+        }
 
         String err = tryKey(baseUrl, model, k);
         if (err == null) return new KeyProbe("siliconflow", null);
@@ -251,13 +335,46 @@ public class AiClient {
         return new KeyProbe(null, err);
     }
 
+    /** GET {base}/models 探测端点；返回 null = 通过 */
+    private String probeModels(String base, String key) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(key);
+        try {
+            ResponseEntity<String> resp = restTemplate.exchange(
+                    base + "/models", org.springframework.http.HttpMethod.GET, new HttpEntity<>(headers), String.class);
+            JSONObject json = JSON.parseObject(resp.getBody());
+            JSONArray data = json == null ? null : json.getJSONArray("data");
+            if (data == null) return "端点未返回模型列表，请确认地址是否为 OpenAI 兼容的 /v1";
+            return null;
+        } catch (HttpClientErrorException e) {
+            int status = e.getStatusCode().value();
+            if (status == 401 || status == 403) return "API Key 无效或无权限";
+            if (status == 404) return "端点不存在，请检查 Base URL 是否包含正确的 /v1 路径";
+            if (status == 429) return "上游限流，请稍后重试";
+            return "AI 服务调用失败（HTTP " + status + "）";
+        } catch (HttpServerErrorException e) {
+            return "AI 服务暂时不可用（HTTP " + e.getStatusCode().value() + "）";
+        } catch (Exception e) {
+            return "无法连接该端点： " + e.getMessage();
+        }
+    }
+
     /** 用指定模型对 Key 做最小 chat 探测（安装成功后“测试所选模型”用），返回 null = 通过 */
     public String testKeyModel(String key, String provider, String model) {
+        return testKeyModel(key, provider, model, null);
+    }
+
+    /** 带自定义端点的模型探测：custom 优先，其次 deepseek，最后系统默认端点 */
+    public String testKeyModel(String key, String provider, String model, String rawBaseUrl) {
         String k = key == null ? "" : key.trim();
         if (!isKeyValid(k)) return "请填入有效的 API Key";
         String m = model == null ? "" : model.trim();
         if (m.isEmpty()) return "请先选择模型";
-        String base = "deepseek".equalsIgnoreCase(provider) ? DEEPSEEK_BASE_URL : baseUrl;
+        boolean hasCustom = rawBaseUrl != null && !rawBaseUrl.trim().isEmpty();
+        String custom = sanitizeBaseUrl(rawBaseUrl);
+        if (hasCustom && custom == null) return "自定义地址不合法：只支持 http(s)://，且不能指向本机或内网";
+        String base = custom != null ? custom
+                : ("deepseek".equalsIgnoreCase(provider) ? DEEPSEEK_BASE_URL : baseUrl);
         return tryKey(base, m, k);
     }
 
@@ -272,11 +389,23 @@ public class AiClient {
      * 失败返回空列表（调用方降级：跳过选择直接进主页）。
      */
     public List<String> listModels(String key, String provider) {
+        return listModels(key, provider, null);
+    }
+
+    /**
+     * 列出该 Key 在对应端点可用的对话模型（安装成功后让用户挑选）。
+     * 自定义端点直接 GET /models；SiliconFlow 走 ?type=text&sub_type=chat 过滤；DeepSeek 全量。
+     * 失败返回空列表（调用方降级：跳过选择直接进主页）。
+     */
+    public List<String> listModels(String key, String provider, String rawBaseUrl) {
         List<String> out = new java.util.ArrayList<>();
         if (!isKeyValid(key)) return out;
         boolean deepseek = "deepseek".equalsIgnoreCase(provider);
-        String url = (deepseek ? DEEPSEEK_BASE_URL : baseUrl) + "/models";
-        if (!deepseek) url += "?type=text&sub_type=chat";
+        String custom = sanitizeBaseUrl(rawBaseUrl);
+        boolean customEndpoint = custom != null;
+        String base = customEndpoint ? custom : (deepseek ? DEEPSEEK_BASE_URL : baseUrl);
+        String url = base + "/models";
+        if (!deepseek && !customEndpoint) url += "?type=text&sub_type=chat";
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(key.trim());
         try {
@@ -452,11 +581,20 @@ public class AiClient {
 
     /** 显式 userId 版本（异步场景 / ThreadLocal 拿不到时使用） */
     public String chat(List<AiMessage> messages, boolean jsonMode, String model, String userId) {
+        return chat(messages, jsonMode, model, userId, 0);
+    }
+
+    /**
+     * 带输出上限的版本：maxTokens > 0 时透传 max_tokens。
+     * 圆桌这类高频短发言必须限长——提示词写"不超过 60 字"模型不保证遵守，
+     * 一旦放开就是单条几百字，既拖慢节奏也浪费配额。
+     */
+    public String chat(List<AiMessage> messages, boolean jsonMode, String model, String userId, int maxTokens) {
         long startedAt = System.currentTimeMillis();
         String output = null;
         Throwable error = null;
         try {
-            output = executeChat(messages, jsonMode, model, userId);
+            output = executeChat(messages, jsonMode, model, userId, maxTokens);
             return output;
         } catch (RuntimeException e) {
             error = e;
@@ -468,7 +606,8 @@ public class AiClient {
         }
     }
 
-    private String executeChat(List<AiMessage> messages, boolean jsonMode, String model, String userId) {
+    private String executeChat(List<AiMessage> messages, boolean jsonMode, String model, String userId,
+                               int maxTokens) {
         // 快模型独立路由：仅当本次 model 命中 ai.fast-model 且配置了 ai.fast-base-url 时生效
         boolean fastRoute = fastBaseUrl != null && !fastBaseUrl.trim().isEmpty()
                 && model != null && model.equals(fastModel);
@@ -501,6 +640,10 @@ public class AiClient {
         body.put("model", effModel);
         body.put("messages", JSON.parseArray(JSON.toJSONString(messages)));
         body.put("temperature", 0.8);
+        if (maxTokens > 0) {
+            // 只给非 JSON 模式用：JSON 模式截断会导致解析失败，那类调用一律传 0
+            body.put("max_tokens", maxTokens);
+        }
         if (jsonMode) {
             body.put("response_format", JSONObject.parseObject("{\"type\":\"json_object\"}"));
         }
@@ -756,7 +899,11 @@ public class AiClient {
             String resolvedKey = resolveKey(userId);
             if (resolvedKey == null) return null;
             embedKey = resolvedKey;
-            if (isDeepseekUser(resolvedKey, userId)) {
+            SysUser embedUser = userOf(userId);
+            boolean customEndpoint = isUserKey(embedUser, resolvedKey)
+                    && sanitizeBaseUrl(embedUser.getApiBaseUrl()) != null;
+            // DeepSeek / 自定义端点不一定支持 bge-m3：embedding 回落系统 Key + 系统端点，保证 RAG 不断
+            if (isDeepseekUser(resolvedKey, userId) || customEndpoint) {
                 if (!isKeyValid(apiKey)) return null;
                 embedKey = apiKey;
             }

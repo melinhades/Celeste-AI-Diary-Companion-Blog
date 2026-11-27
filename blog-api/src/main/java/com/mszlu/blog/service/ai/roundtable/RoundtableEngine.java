@@ -78,9 +78,27 @@ public class RoundtableEngine {
     private static final long OWNER_RECONNECT_GRACE_MS = 3000L;
     /** 每次间隙最多吐出的人类插话条数，防止刷屏 */
     private static final int MAX_INTERJECTIONS_PER_DRAIN = 3;
+    /**
+     * 连续生成失败（含熔断器打开后的快速失败）达到此值即提前收尾。
+     * 不加这个上限的话，生成失败时 speechCount 不增长，while 条件永远成立——
+     * 引擎会以限速允许的最快速度空转，每轮还广播一次 turn_prepare，前端被"准备发言"刷屏。
+     */
+    private static final int MAX_CONSECUTIVE_FAILURES = 3;
+    /** 生成失败后的退避（毫秒），避免失败路径上继续硬打上游 */
+    private static final long FAILURE_BACKOFF_MS = 1200L;
+    /** 两条发言之间的最小间隔（毫秒），给前端演出留呼吸，也顺带压低上游请求密度 */
+    private static final long SPEECH_INTERVAL_MS = 600L;
+    /** 单条发言的输出上限（token）：提示词要求 60 字，留一倍余量防跑偏 */
+    private static final int SPEECH_MAX_TOKENS = 220;
+    /** 插话上限（token）：提示词要求 30 字 */
+    private static final int INTERJECT_MAX_TOKENS = 120;
 
-    /** 每 N 条发言推送一次共识/分歧 pulse */
-    private static final int PULSE_EVERY = 2;
+    /**
+     * 每 N 条发言推送一次共识/分歧 pulse。
+     * 每次 pulse 是一次完整的模型调用，原先每 2 条一次，把整体调用密度抬到贴着限额跑，
+     * 是"一会儿疯狂输出、一会儿直接熔断"的主要诱因之一；放宽到 4 条，观感几乎无差。
+     */
+    private static final int PULSE_EVERY = 4;
     /** 第几条发言起开始触发评审（足够多轮后再评审，保证每人多次表达） */
     private static final int REVIEW_START = 20;
     /** 评审间隔 */
@@ -160,6 +178,7 @@ public class RoundtableEngine {
                 Map<String, Object> finalScore = null;
                 int speechCount = session.getSpeechCount();
                 int round = 0;
+                int consecutiveFailures = 0;
                 while (!session.isStopRequested() && session.isOwnerConnected() && speechCount < MAX_SPEECHES) {
                     round++;
 
@@ -190,9 +209,20 @@ public class RoundtableEngine {
                     String content = callSpeaker(session, target, round, question, refs);
                     if (content == null || content.trim().isEmpty()) {
                         // 调度/生成过程属于内部事件，不在 transcript 展示（FR-8），静默跳过
+                        consecutiveFailures++;
+                        // 上游不可用（熔断打开时 chat 会立即返回 null）：连续失败到阈值就收尾，
+                        // 不在这里空转——否则 speechCount 不增长，循环永远不会自己结束
+                        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                            log.warn("圆桌连续 {} 次生成失败，提前收尾 sessionId={}", consecutiveFailures, session.getId());
+                            broadcast(session, "notice", mapOf(
+                                    "text", "AI 服务暂时不可用，会议提前收尾"));
+                            break;
+                        }
+                        Thread.sleep(FAILURE_BACKOFF_MS);
                         speechCount = session.getSpeechCount();
                         continue;
                     }
+                    consecutiveFailures = 0;
                     if (pushSpeech(session, target, "ai", content.trim())) return;
                     speechCount = session.getSpeechCount();
 
@@ -240,6 +270,10 @@ public class RoundtableEngine {
                             }
                         }
                     }
+
+                    // 轮次间隔：模型响应快时不留间隔会连着刷，观感像"疯狂输出"。
+                    // 这个停顿同时压低了上游请求密度，是和限速互补的一层。
+                    Thread.sleep(SPEECH_INTERVAL_MS);
                 }
                 session.setRounds(round);
 
@@ -314,7 +348,7 @@ public class RoundtableEngine {
                         "1~2 句话、不超过 60 个字，直接说：\n");
         }
         msgs.add(new AiMessage("user", user.toString()));
-        return aiClient.chat(msgs, false, aiClient.getModel(), session.getUserId());
+        return aiClient.chat(msgs, false, aiClient.getModel(), session.getUserId(), SPEECH_MAX_TOKENS);
     }
 
     /**
@@ -336,7 +370,7 @@ public class RoundtableEngine {
             user.append("- 不许自说自话另起话题，不许顺着补充，不许重复任何人说过的观点。\n");
             user.append("如果你不反对，或者只是想补充、追问、表示赞同，什么都别说，只回复 ").append(INTERJECT_PASS).append("。");
             msgs.add(new AiMessage("user", user.toString()));
-            String out = aiClient.chat(msgs, false, aiClient.getModel(), session.getUserId());
+            String out = aiClient.chat(msgs, false, aiClient.getModel(), session.getUserId(), INTERJECT_MAX_TOKENS);
             if (out == null) return null;
             String trimmed = out.trim();
             // 门控：不反对就跳过本次插话
