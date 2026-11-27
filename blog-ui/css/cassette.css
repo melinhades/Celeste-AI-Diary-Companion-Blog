@@ -374,7 +374,13 @@ body::before {
     inset: -18px -12px;
     z-index: -1;
     pointer-events: none;
-    background: linear-gradient(90deg, rgba(4,6,16,0) 0%, rgba(4,6,16,0.26) 42%, rgba(4,6,16,0.46) 100%);
+    /* 洞穴地形是高对比的亮绿/亮青，右栏只有淡 scrim 时细字会被纹理吃掉；
+       这里在右侧再压一档，同时保持左缘透明，不与场景硬切 */
+    background: linear-gradient(90deg,
+        rgba(4, 6, 16, 0) 0%,
+        rgba(4, 6, 16, 0.38) 34%,
+        rgba(4, 6, 16, 0.66) 72%,
+        rgba(4, 6, 16, 0.78) 100%);
 }
 /* 场景精灵会走到右栏下方，给文案一层暗描边保证可读 */
 .cx-sources .sr-name,
@@ -541,6 +547,14 @@ input[type="range"]::-moz-range-thumb {
     background: linear-gradient(180deg, #f0bcc4, var(--cx-hot) 70%);
 }
 
+/* ---------- 桌面：右栏收窄靠右，把画面中央让给场景 ----------
+   老奶奶站在 lvl_b-00 的中央，整列按钮铺满右栏时她整个被压在文字下面
+   （对话时会暗化面板所以那时看得见，平时看不见）。收窄后她落在两栏
+   之间的空档里，既是取景留白，也让「点她」这件事有个可发现的目标。 */
+@media (min-width: 861px) {
+    .cx-sources { width: 100%; max-width: 420px; justify-self: end; }
+}
+
 /* ---------- 窄屏 ---------- */
 @media (max-width: 860px) {
     .cx-main { grid-template-columns: 1fr; gap: 28px; }
@@ -647,4 +661,178 @@ input[type="range"]:focus-visible {
     .sr-eq i { animation: none; transform: scaleY(0.6); }
     .cx-bg-fx1, .cx-bg-fx2 { animation: none; }
     #cxPixelMadeline { transition: none; }
+    .cx-dlg { animation: none; }
+    .cx-dlg-more { animation: none; }
+}
+
+/* ============ 第六章 CH6_OLDLADY 对话层 ============
+   框体用原作 Atlases/Portraits/textbox/granny.png（九宫格：四边 60px 固定，中段拉伸），
+   头像用 Atlases/Portraits/{granny,madeline}/*.png（160×160，最近邻缩到 112）。
+   原作 [GRANNY right …] / [MADELINE left …] 的头像落位就是左右交替，这里按 side 切。 */
+.cx-dlg {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 6;
+    display: flex;
+    justify-content: center;
+    padding: 0 20px 26px;
+    pointer-events: none;
+    animation: cxDlgIn 0.22s ease-out both;
+}
+.cx-dlg[hidden] { display: none; }
+
+/* 对话时把左右两块面板压暗：对话框横跨底部，不压会互相遮挡 */
+.cx-deck, .cx-sources { transition: opacity 0.28s ease; }
+body.cx-talking .cx-deck { opacity: 0.26; }
+body.cx-talking .cx-sources { opacity: 0.2; pointer-events: none; }
+
+@keyframes cxDlgIn {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: none; }
+}
+
+.cx-dlg-box {
+    position: relative;
+    box-sizing: border-box;
+    width: min(860px, 90vw);
+    min-height: 116px;
+    border: 26px solid transparent;
+    border-image: url('../Atlases/Portraits/textbox/granny.png') 60 fill stretch;
+    padding: 2px 14px 8px;
+    pointer-events: auto;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.cx-dlg-face {
+    position: absolute;
+    left: 0;
+    bottom: -8px;
+    width: 120px;
+    height: 120px;
+    image-rendering: pixelated;
+    filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.55));
+    transition: opacity 0.12s linear;
+}
+
+.cx-dlg-main {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 104px;
+    padding-left: 132px;
+}
+
+.cx-dlg-box.is-right .cx-dlg-face { left: auto; right: 0; }
+.cx-dlg-box.is-right .cx-dlg-main { padding-left: 0; padding-right: 132px; }
+
+.cx-dlg-name {
+    margin: 6px 0 3px;
+    font-family: var(--cx-sans, system-ui, sans-serif);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.12em;
+    color: #66ea3a;
+    transition: color 0.15s linear;
+}
+.cx-dlg-name.is-madeline { color: #ff9ab5; }
+
+.cx-dlg-text {
+    margin: 0;
+    font-family: var(--cx-sans, system-ui, sans-serif);
+    font-size: 16px;
+    line-height: 1.62;
+    letter-spacing: 0.02em;
+    color: #f2ebe3;
+    white-space: pre-line;
+    text-shadow: 0 1px 0 rgba(0, 0, 0, 0.65);
+}
+
+.cx-dlg-caret {
+    display: inline-block;
+    width: 7px;
+    height: 1.05em;
+    margin-left: 2px;
+    vertical-align: -0.15em;
+    background: #e2b06a;
+    opacity: 0.75;
+    animation: cxCaret 0.8s steps(1) infinite;
+}
+@keyframes cxCaret { 50% { opacity: 0; } }
+
+/* 原作 {*}…{/*}：强调关键字（「我已经放下了」的「放下」）——比正文亮一档并微微发光 */
+.cx-dlg-text .cx-hl {
+    color: #fff6e2;
+    text-shadow: 0 0 7px rgba(255, 214, 150, 0.55), 0 1px 0 rgba(0, 0, 0, 0.7);
+}
+
+/* 原作 {~}…{~}：抖动——用 steps 让位移是跳变而不是平滑插值，更像像素抖动 */
+.cx-dlg-text .cx-shake {
+    display: inline-block;
+    animation: cxShake 0.22s steps(2, end) infinite;
+}
+@keyframes cxShake {
+    0% { transform: translate(0, 0); }
+    50% { transform: translate(1px, -1px); }
+    100% { transform: translate(-1px, 1px); }
+}
+
+.cx-dlg-more {
+    position: absolute;
+    right: 16px;
+    bottom: 8px;
+    width: 0;
+    height: 0;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-top: 7px solid var(--cx-amber, #e2b06a);
+    opacity: 0;
+    transition: opacity 0.15s linear;
+    animation: cxMoreBob 1.05s ease-in-out infinite;
+}
+.cx-dlg-box.is-done .cx-dlg-more { opacity: 0.95; }
+@keyframes cxMoreBob {
+    0%, 100% { transform: translateY(0); }
+    50% { transform: translateY(3px); }
+}
+
+/* 彩蛋热区：跟随老奶奶头肩的透明点击块（位置由脚本写入），
+   压在半透明右栏之上才收得到点击；只盖一小块，不影响整列音源按钮 */
+.cx-egg-hot {
+    position: fixed;
+    z-index: 4;
+    cursor: pointer;
+    border-radius: 6px;
+    -webkit-tap-highlight-color: transparent;
+}
+.cx-egg-hot[hidden] { display: none; }
+
+/* 走近提示：贴在 NPC 头顶，位置由脚本写入 left/top */
+.cx-talk {
+    position: fixed;
+    z-index: 5;
+    transform: translate(-50%, -100%);
+    padding: 3px 9px;
+    border: 1px solid rgba(226, 176, 106, 0.45);
+    border-radius: 4px;
+    background: rgba(11, 9, 13, 0.84);
+    color: var(--cx-amber, #e2b06a);
+    font-family: var(--cx-sans, system-ui, sans-serif);
+    font-size: 12px;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+    pointer-events: none;
+}
+.cx-talk[hidden] { display: none; }
+
+@media (max-width: 720px) {
+    .cx-dlg { padding: 0 10px 12px; }
+    .cx-dlg-box { width: 94vw; border-width: 20px; padding: 0 8px 6px; min-height: 96px; }
+    .cx-dlg-face { width: 84px; height: 84px; bottom: -2px; }
+    .cx-dlg-main { padding-left: 94px; min-height: 80px; }
+    .cx-dlg-box.is-right .cx-dlg-main { padding-right: 94px; }
+    .cx-dlg-text { font-size: 14px; line-height: 1.55; }
+    .cx-dlg-name { font-size: 11px; }
 }

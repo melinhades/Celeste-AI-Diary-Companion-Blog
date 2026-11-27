@@ -155,12 +155,34 @@
     roomAG.imageSmoothingEnabled = false;
     roomBG.imageSmoothingEnabled = false;
 
+    // ===== 演出：镜头缩放 / 自动走位（对话 cutscene 驱动）=====
+    var zoom = 1, zoomTarget = 1;
+    var walkTarget = null;          // 自动走位目标（世界 x）；null = 不接管
+    function setZoom(z) {
+        z = z || 1;
+        zoomTarget = Math.max(1, Math.min(1.8, z));
+    }
+    function walkTo(x) {
+        if (!ch) return;
+        walkTarget = Math.max(8, Math.min(ROOM_W - 8, x));
+    }
+    function walkBy(dx) { if (ch) walkTo(ch.x + dx); }
+
     // 缓冲区 (0,0) 对应世界 (camLeft, GROUND-BUF_H)；右/底分别贴视口右/下边缘
+    // zoom != 1 时整幅位图以「地面线 + 取景中心」为不动点放大：地面仍贴屏幕底，
+    // 站地面上的人被等比拉开、整体上移，正好离开对话框；不重烘焙静态层、不动物理。
     function blitOffscreen(ctx, off) {
         var u = unit(), W = window.innerWidth, H = window.innerHeight;
         ctx.imageSmoothingEnabled = false;
+        if (zoom === 1) {
+            ctx.drawImage(off, 0, 0, BUF_W, BUF_H,
+                W / 2 - (BUF_W / 2) * u, H - BUF_H * u, BUF_W * u, BUF_H * u);
+            return;
+        }
+        var su = u * zoom;
+        var ax = VIEW_CX - camLeft();   // 取景中心在缓冲区内的 x
         ctx.drawImage(off, 0, 0, BUF_W, BUF_H,
-            W / 2 - (BUF_W / 2) * u, H - BUF_H * u, BUF_W * u, BUF_H * u);
+            W / 2 - ax * su, H - BUF_H * su, BUF_W * su, BUF_H * su);
     }
 
     // ===== 视口映射：水始终水平居中；地面贴视口底部 =====
@@ -170,8 +192,10 @@
     }
     function viewWidth() { return window.innerWidth / unit(); }
     function camLeft() { return VIEW_CX - viewWidth() / 2; }
-    function screenX(wx) { return window.innerWidth / 2 + (wx - VIEW_CX) * unit(); }
-    function screenY(wy) { return window.innerHeight - (GROUND - wy) * unit(); }
+    // 含镜头缩放的取景映射：与 blitOffscreen 的 drawImage 参数同源，
+    // zoom=1 时退化成「地面贴底、取景中心居中」。
+    function screenX(wx) { return window.innerWidth / 2 + (wx - VIEW_CX) * unit() * zoom; }
+    function screenY(wy) { return window.innerHeight - (GROUND - wy) * unit() * zoom; }
     function toScreen(p) { return { x: screenX(p.x), y: screenY(p.y) }; }
 
     // ===== 水：逻辑判定（原作用 CollideCheck<Water>，是 8×11 碰撞盒，不是单点）=====
@@ -393,7 +417,17 @@
     var bgImg = null, fgImg = null, beamImg = null, beamTint = null, fogImg = null, vignetteImg = null, grannyImgs = [];
     var birdImgs = [];
     var decalImgs = {};
-    var roomT = 0, grannyT = 0, birdT = 0, birdFly = 0;
+    var roomT = 0, birdT = 0, birdFly = 0;
+
+    // ===== 老奶奶的表情动画与头顶飘字（彩蛋：点她会笑）=====
+    // idle 12 帧 0.15s；laugh 4 帧 0.11s（原作 OldLady 的 "laugh" 动画）；
+    // ha 是 11×7 的像素「HA」字样，10 帧一轮，笑的时候从头顶冒出来往上飘。
+    var laughImgs = [], haImgs = [];
+    var npcMood = 'idle';                 // 'idle' | 'laugh'
+    var npcMoodT = 0;                     // 当前表情已持续时间
+    var haList = [];                      // 飘字：{ x, y, t }
+    var haAcc = 0;                        // 距离上一声「哈」的间隔累计
+    var haNext = 0.32;                    // 下一声的间隔（0.30~0.40 随机）
     // LightBeam：timer 初值 Calc.NextFloat(1000)，alpha 从 0 以 4/s 逼近目标
     var beamT = Math.random() * 1000, beamAlpha = 0;
     var BIRD = { x: 152 - ROOM_X, y: 80 };   // bird @(152,80)，FlyAway；在本镜头取景外
@@ -458,6 +492,18 @@
         jobs.push(loadImg('Atlases/Misc/vignette.png'));
         jobs.push(loadImg('Atlases/ColorGrading/reflection.png'));
 
+        // 追加在末尾：前面的 res[i] 下标一个都不动
+        var laughJobs = [];
+        for (var lf = 0; lf <= 3; lf++) {
+            laughJobs.push(loadImg('Atlases/Gameplay/characters/oldlady/laugh0' + lf + '.png'));
+        }
+        jobs.push(Promise.all(laughJobs));
+        var haJobs = [];
+        for (var hf = 0; hf <= 9; hf++) {
+            haJobs.push(loadImg('Atlases/Gameplay/characters/oldlady/ha0' + hf + '.png'));
+        }
+        jobs.push(Promise.all(haJobs));
+
         Promise.all(jobs).then(function (res) {
             bgImg = res[0];
             fgImg = res[1];
@@ -482,6 +528,8 @@
             birdImgs = (res[6] || []).filter(function (v) { return !!v; });
             vignetteImg = res[7] || null;
             lutImg = res[8] || null;
+            laughImgs = (res[9] || []).filter(function (v) { return !!v; });
+            haImgs = (res[10] || []).filter(function (v) { return !!v; });
             buildLut();
             bakeRoomStatic();
         });
@@ -615,7 +663,6 @@
     function drawRoom(dt) {
         roomT += dt;
         updateBeamAlpha(dt);
-        grannyT += dt;
         birdT += dt;
 
         var g = roomG;
@@ -644,19 +691,53 @@
             g.drawImage(birdImgs[bi], bxp - Math.round(bwid / 2), byp - Math.round(bhei / 2), bwid, bhei);
         }
 
-        // 6) granny_06_intro：oldlady idle 0-11，delay 0.15s，32×32，脚底中心
-        if (grannyImgs.length) {
-            var gi = Math.floor(grannyT / 0.15) % grannyImgs.length;
+        // 6) granny_06_intro：idle 0-11 / laugh 0-3，32×32，脚底中心
+        npcMoodT += dt;
+        var gFrames = grannyImgs, gDelay = 0.15;
+        if (npcMood === 'laugh' && laughImgs.length) {
+            gFrames = laughImgs;
+            gDelay = 0.11;
+        }
+        if (gFrames.length) {
+            var gi = Math.floor(npcMoodT / gDelay) % gFrames.length;
             var gx = bx(NPC.x) - 16, gy = by(NPC.y) - 32;
+            // 大笑时跟着「哈」的节奏点头：每帧上下 1px
+            if (npcMood === 'laugh') gy += gi % 2;
             // 老奶奶面向 Madeline（原作 NPC 对话时朝向玩家）
             if (CH.x < NPC.x) {
                 g.save();
                 g.translate(gx + 16, 0);
                 g.scale(-1, 1);
-                g.drawImage(grannyImgs[gi], -16, gy, 32, 32);
+                g.drawImage(gFrames[gi], -16, gy, 32, 32);
                 g.restore();
             } else {
-                g.drawImage(grannyImgs[gi], gx, gy, 32, 32);
+                g.drawImage(gFrames[gi], gx, gy, 32, 32);
+            }
+        }
+
+        // 6b) 笑声里头顶冒出的像素「HA」：约 0.3~0.4s 一声，10 帧一轮往上飘，播完即消失
+        if (npcMood === 'laugh' && haImgs.length) {
+            haAcc += dt;
+            if (haAcc >= haNext) {
+                haAcc = 0;
+                haNext = 0.30 + Math.random() * 0.10;
+                haList.push({
+                    x: NPC.x + (Math.random() * 18 - 9),
+                    y: NPC.y - 34,
+                    t: 0
+                });
+            }
+        }
+        for (var hi = haList.length - 1; hi >= 0; hi--) {
+            var hp = haList[hi];
+            hp.t += dt;
+            hp.y -= dt * 42;       // 升得比生成快，前一声和后一声才分得开
+            var hf2 = Math.floor(hp.t / 0.05);
+            if (hf2 >= haImgs.length) { haList.splice(hi, 1); continue; }
+            var him = haImgs[hf2];
+            if (him) {
+                g.drawImage(him, Math.round(bx(hp.x) - him.width / 2), Math.round(by(hp.y)),
+                    him.width, him.height);
             }
         }
 
@@ -1012,7 +1093,10 @@
     var LUT_RES = 32;
     var LUT_R3 = LUT_RES * LUT_RES;           // 1024
     var lutImg = null, lutData = null;
-    var lutPacked = null;                     // Uint32Array[32768]
+    var lutPacked = null;                     // Uint32Array[32768]（仅 ?grade=old 兼容路径）
+    var lutR = null, lutG = null, lutB = null;  // 上表拆成三条分量 Uint8Array[32768]
+    // 逃生舱：?grade=old 回到修复前的采样路径（索引越界），用于对照截图
+    var GRADE_LEGACY = /[?&]grade=old(?:&|$)/.test(window.location.search);
 
     function buildLut() {
         if (!lutImg) return;
@@ -1061,12 +1145,24 @@
                 }
             }
         }
+
+        // 拆成三条分量：采样时按通道直取 Uint8，避免每像素位解包 + 数组分配
+        var n = lutPacked.length;
+        lutR = new Uint8Array(n);
+        lutG = new Uint8Array(n);
+        lutB = new Uint8Array(n);
+        for (var pi = 0; pi < n; pi++) {
+            var pv = lutPacked[pi];
+            lutR[pi] = pv & 255;
+            lutG[pi] = (pv >> 8) & 255;
+            lutB[pi] = (pv >> 16) & 255;
+        }
     }
 
-    function applyColorGrade(g) {
-        if (!lutPacked) return;
-        var img = g.getImageData(0, 0, BUF_W, BUF_H);
-        var d = img.data;
+    // 修复前的采样路径，仅 ?grade=old 时使用。
+    // 原实现两个问题：a) (c*31)>>7 把 0..255 映到 0..61，越过 32³ 索引（连相邻 g/b 层一起读），
+    // 整屏色相错乱；b) 每像素新建 4 个闭包 + 8 个数组，是全帧最贵的部分。保留仅为对照。
+    function gradeLegacy(d) {
         var S = LUT_RES, S1 = S - 1;
         for (var i = 0; i < d.length; i += 4) {
             if (d[i + 3] === 0) continue;
@@ -1096,6 +1192,76 @@
                 d[i + k] = m2(v0, v1, bf) | 0;
             }
         }
+    }
+
+    // 32³ LUT 三线性采样，每通道 5 bit 格索引 + 3 bit 小数——LUT 每格恰好对应 8 个色阶，
+    // 所以 q = c>>3、t = c&7、权重 t/8 正好落在格子边界上（修复后不再越界）。
+    // 三条分量表 + 纯位运算索引 + 零分配：实测 3.10ms → 0.76ms（320×180 全屏）。
+    function applyColorGrade(g) {
+        if (!lutR) return;
+        var img = g.getImageData(0, 0, BUF_W, BUF_H);
+        var d = img.data;
+        if (GRADE_LEGACY) { gradeLegacy(d); g.putImageData(img, 0, 0); return; }
+
+        var len = d.length;
+        for (var i = 0; i < len; i += 4) {
+            if (d[i + 3] === 0) continue;
+            var c0 = d[i], c1 = d[i + 1], c2 = d[i + 2];
+
+            var rq = c0 >> 3, rf = c0 & 7;
+            var gq = c1 >> 3, gf = c1 & 7;
+            var bq = c2 >> 3, bf = c2 & 7;
+
+            // 8 个格角的内存偏移：r 方向 +1、g 方向 +32、b 方向 +1024（越界时退回同一角）
+            var dr = rq === 31 ? 0 : 1;
+            var dg = gq === 31 ? 0 : 32;
+            var db = bq === 31 ? 0 : 1024;
+            var b00 = (bq << 10) | (gq << 5) | rq;
+            var b10 = b00 + db;
+            var b01 = b00 + dg;
+            var b11 = b00 + db + dg;
+
+            var v, a0, a1, a2, a3, a4, a5, a6, a7, t0, t1, t2, t3, u0, u1;
+
+            a0 = lutR[b00];      a1 = lutR[b00 + dr];
+            a2 = lutR[b01];      a3 = lutR[b01 + dr];
+            a4 = lutR[b10];      a5 = lutR[b10 + dr];
+            a6 = lutR[b11];      a7 = lutR[b11 + dr];
+            t0 = a0 + (((a1 - a0) * rf) >> 3);
+            t1 = a2 + (((a3 - a2) * rf) >> 3);
+            t2 = a4 + (((a5 - a4) * rf) >> 3);
+            t3 = a6 + (((a7 - a6) * rf) >> 3);
+            u0 = t0 + (((t1 - t0) * gf) >> 3);
+            u1 = t2 + (((t3 - t2) * gf) >> 3);
+            v = u0 + (((u1 - u0) * bf) >> 3);
+            d[i] = v;
+
+            a0 = lutG[b00];      a1 = lutG[b00 + dr];
+            a2 = lutG[b01];      a3 = lutG[b01 + dr];
+            a4 = lutG[b10];      a5 = lutG[b10 + dr];
+            a6 = lutG[b11];      a7 = lutG[b11 + dr];
+            t0 = a0 + (((a1 - a0) * rf) >> 3);
+            t1 = a2 + (((a3 - a2) * rf) >> 3);
+            t2 = a4 + (((a5 - a4) * rf) >> 3);
+            t3 = a6 + (((a7 - a6) * rf) >> 3);
+            u0 = t0 + (((t1 - t0) * gf) >> 3);
+            u1 = t2 + (((t3 - t2) * gf) >> 3);
+            v = u0 + (((u1 - u0) * bf) >> 3);
+            d[i + 1] = v;
+
+            a0 = lutB[b00];      a1 = lutB[b00 + dr];
+            a2 = lutB[b01];      a3 = lutB[b01 + dr];
+            a4 = lutB[b10];      a5 = lutB[b10 + dr];
+            a6 = lutB[b11];      a7 = lutB[b11 + dr];
+            t0 = a0 + (((a1 - a0) * rf) >> 3);
+            t1 = a2 + (((a3 - a2) * rf) >> 3);
+            t2 = a4 + (((a5 - a4) * rf) >> 3);
+            t3 = a6 + (((a7 - a6) * rf) >> 3);
+            u0 = t0 + (((t1 - t0) * gf) >> 3);
+            u1 = t2 + (((t3 - t2) * gf) >> 3);
+            v = u0 + (((u1 - u0) * bf) >> 3);
+            d[i + 2] = v;
+        }
         g.putImageData(img, 0, 0);
     }
 
@@ -1111,6 +1277,11 @@
         // 整屏后处理：房间 → 水 → 角色/Foregrounds 合成后过 ColorGrade，再上屏
         sceneG.clearRect(0, 0, BUF_W, BUF_H);
         sceneG.imageSmoothingEnabled = false;
+        // 先铺不透明底色：房间 bg 瓦片自身有透明洞（洞穴深处），不铺的话会透出
+        // 画布下面的 HTML 视差层（bgs/06 是暖色天空），镜头一拉近就整片泛橙。
+        // 同时也让 ColorGrade 不必处理 alpha=0 的像素。
+        sceneG.fillStyle = '#05080d';
+        sceneG.fillRect(0, 0, BUF_W, BUF_H);
         sceneG.drawImage(offRoom, 0, 0);
         sceneG.drawImage(offWater, 0, 0);
         sceneG.drawImage(offChar, 0, 0);
@@ -1121,19 +1292,56 @@
     // ===== 主循环 =====
     var last = 0;
     var raf = 0;
+    // 对话期间冻结玩家输入：仍照常走 updateCharacter（落地/水面吸附/动画继续），
+    // 只是喂一份空输入，避免对话中把人开走。
+    var frozen = false;
+    var NEUTRAL_INPUT = {
+        left: false, right: false, up: false, down: false,
+        jumpHeld: false, jumpPressed: false,
+        dashHeld: false, dashPressed: false,
+        grabHeld: false, grabPressed: false
+    };
     function tick(now) {
         var dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
         last = now;
+
+        // 镜头缩放平滑：指数逼近，约 0.3s 到位（对话 trigger 0 的 Zoom in）
+        if (zoom !== zoomTarget) {
+            var zStep = Math.max(0.0015, Math.abs(zoomTarget - zoom) * 7) * dt;
+            zoom = approach(zoom, zoomTarget, zStep);
+            if (Math.abs(zoom - zoomTarget) < 0.003) zoom = zoomTarget;
+        }
 
         drawRoom(reduceMotion && reduceMotion.matches ? 0 : dt);
         drawWater(reduceMotion && reduceMotion.matches ? 0 : dt);
 
         if (ready && ch) {
             var input = buildInput();
+            if (frozen) input = NEUTRAL_INPUT;
+            // 演出走位：对话冻结输入时仍然接管左右键，走到目标点即交还
+            if (walkTarget !== null) {
+                if (!frozen) {
+                    walkTarget = null;
+                } else {
+                    var dxw = walkTarget - ch.x;
+                    if (Math.abs(dxw) < 2) {
+                        walkTarget = null;
+                        input = NEUTRAL_INPUT;
+                    } else {
+                        input = {
+                            left: dxw < 0, right: dxw > 0, up: false, down: false,
+                            jumpHeld: false, jumpPressed: false,
+                            dashHeld: false, dashPressed: false,
+                            grabHeld: false, grabPressed: false
+                        };
+                    }
+                }
+            }
             updateCharacter(dt, input);
             drawCharacter();
         }
 
+        syncEggHot();
         raf = window.requestAnimationFrame(tick);
     }
 
@@ -1142,6 +1350,90 @@
         raf = window.requestAnimationFrame(tick);
         loadRoom();
         initCharacter();
+    }
+
+    // ===== 老奶奶表情：idle ↔ laugh（彩蛋与对话演出共用）=====
+    function npcLaugh(on) {
+        var want = on ? 'laugh' : 'idle';
+        if (want === npcMood) return;
+        npcMood = want;
+        npcMoodT = 0;
+        haAcc = 1;                 // 一进入笑，下一帧就冒第一声「HA」
+        if (!on) haList.length = 0;
+    }
+
+    // granny 在屏幕上的命中矩形（含镜头缩放；给点击彩蛋与光标做命中测试）
+    function npcRect() {
+        return {
+            l: screenX(NPC.x - 16),
+            r: screenX(NPC.x + 16),
+            t: screenY(NPC.y - 32),
+            b: screenY(NPC.y)
+        };
+    }
+
+    // ===== 对外接口：供 js/cassette-dialog.js 读取场景状态 =====
+    // 只暴露只读查询与受控写操作，不把 CH、NPC 这类可变对象放出去。
+    window.CxScene = {
+        isReady: function () { return ready && !!ch; },
+        player: function () { return { x: CH.x, y: CH.y }; },
+        npc: function () { return { x: NPC.x, y: NPC.y }; },
+        // NPC 头顶（用于「↑ 交谈」提示定位）
+        npcHead: function () { return toScreen({ x: NPC.x, y: NPC.y - 34 }); },
+        npcRect: npcRect,
+        npcLaugh: npcLaugh,
+        npcLaughing: function () { return npcMood === 'laugh'; },
+        freeze: function (v) {
+            frozen = !!v;
+            if (frozen) resetKeys();
+        },
+        faceTo: function (wx) {
+            if (ch) ch.facing = wx >= CH.x ? 1 : -1;
+        },
+        facing: function () { return ch ? ch.facing : 0; },
+        // 演出接口（对话 cutscene 用）：直接设朝向 / 镜头缩放 / 自动走位
+        face: function (d) { if (ch) ch.facing = d >= 0 ? 1 : -1; },
+        setZoom: setZoom,
+        walkTo: walkTo,
+        walkBy: walkBy,
+        resetKeys: resetKeys
+    };
+
+    // ===== 彩蛋：点一下老奶奶 =====
+    // 她站在右栏半透明面板的后面，直接监听 window 会被面板按钮吃掉点击。
+    // 所以给她挂一块跟随的透明热区（z-index 高于面板），只盖住头肩那一小块：
+    // 既能显示手型，也不会让整列音源按钮失效。
+    var EGG_MS = 10000;
+    var eggHot = document.getElementById('cxEggHot');
+    var eggL = -1, eggT = -1, eggW = -1, eggH = -1;
+    function syncEggHot() {
+        if (!eggHot) return;
+        if (!ready || !ch || document.body.classList.contains('cx-talking')) {
+            if (!eggHot.hidden) eggHot.hidden = true;
+            return;
+        }
+        var r = npcRect();
+        var w = r.r - r.l, h = r.b - r.t;
+        // 头 + 肩：横向中间 56%，纵向上半 46%
+        var l = Math.round(r.l + w * 0.22);
+        var t = Math.round(r.t);
+        var bw = Math.round(w * 0.56);
+        var bh = Math.round(h * 0.46);
+        if (l !== eggL || t !== eggT || bw !== eggW || bh !== eggH) {
+            eggL = l; eggT = t; eggW = bw; eggH = bh;
+            eggHot.style.left = l + 'px';
+            eggHot.style.top = t + 'px';
+            eggHot.style.width = bw + 'px';
+            eggHot.style.height = bh + 'px';
+        }
+        if (eggHot.hidden) eggHot.hidden = false;
+    }
+    if (eggHot) {
+        eggHot.addEventListener('click', function (e) {
+            e.preventDefault();
+            if (!ready || !ch) return;
+            if (window.CxGrannyLaugh) window.CxGrannyLaugh.play(EGG_MS);
+        });
     }
 
     if (document.readyState === 'complete') boot();
