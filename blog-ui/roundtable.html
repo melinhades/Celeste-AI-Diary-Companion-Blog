@@ -9,12 +9,14 @@
     <!-- 紫色到达层的底色兜底：common.css 未加载完成前也保持同一片暗紫，避免白色画布先露出来 -->
     <style>html { background:#0f0c29; }</style>
     <!-- 临时真机对比开关：?nofx=1 一键关雪 / 玻璃模糊 / backdrop-filter，方便 DevTools 里开关比对；保留不删 -->
-    <script>
+<script>
         if (/[?&]nofx=1(?:&|$)/.test(location.search)) document.documentElement.classList.add('rt-nofx');
     </script>
-    <link rel="stylesheet" href="css/common.css?v=20261104a">
-    <link rel="stylesheet" href="css/text-fx.css?v=20261004a">
+    <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
+    <link rel="stylesheet" href="css/common.css?v=20261128b">
+    <link rel="stylesheet" href="css/text-fx.css?v=20261128b">
     <link rel="stylesheet" href="css/roundtable.css?v=20261107b">
+    <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
     <!-- index → 圆桌的紫色到达层：内联样式保证首帧就铺满，不依赖外部 CSS；
@@ -106,7 +108,7 @@
 
         <!-- 视图 2：会议进行 / 回放 -->
         <div class="view" id="stageView" :class="{on: view === 'stage'}">
-            <span class="back-link" id="backLink"><img src="Atlases/Gui/menu/exit.png" alt="返回"></span>
+            <span class="back-link" id="backLink"><img src="Atlases/Gui/menu/exit.png" alt="返回" loading="lazy" decoding="async"></span>
             <div class="studio" id="studio" :data-tab="tab">
                 <div class="studio-topic">
                     <div class="stage-head">

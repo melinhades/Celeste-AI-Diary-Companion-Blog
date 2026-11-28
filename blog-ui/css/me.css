@@ -1,6 +1,5 @@
 * { box-sizing:border-box; margin:0; padding:0; }
 @font-face { font-family:'Renogare'; src:url('../celeste-font-en/Renogare-Regular.otf') format('opentype'); font-display:swap; }
-@font-face { font-family:'CelesteZH'; src:url('../fonts/NotoSansCJKsc-Medium.otf') format('opentype'); font-display:swap; }
 body { min-height:100vh; background:url('../celeste-gui/me-bg.webp') center/cover no-repeat fixed; font-family:'Renogare','CelesteZH','Microsoft YaHei',sans-serif; }
 /* 冰山返回主页按钮（同 diary/shop 的 #homePosterBtn） */
 #homePosterBtn { position:fixed; top:16px; left:16px; z-index:900; width:96px; height:96px; padding:0; border:none; background:transparent; cursor:pointer; filter:drop-shadow(1px 0 0 #10101c) drop-shadow(-1px 0 0 #10101c) drop-shadow(0 1px 0 #10101c) drop-shadow(0 -1px 0 #10101c); transition:transform .2s, filter .2s; }

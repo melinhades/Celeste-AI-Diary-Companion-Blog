@@ -6,9 +6,11 @@
 <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
     <link rel="icon" href="icon/OIP.webp?v=20261105a" type="image/webp">
 <title>cassette.exe - BerryOS</title>
-<link rel="stylesheet" href="css/common.css?v=20261104a">
+    <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
+<link rel="stylesheet" href="css/common.css?v=20261128b">
 <link rel="stylesheet" href="css/cassette.css?v=20261126g">
 
+    <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
 <!-- 第六章 cassette 场景背景（bgs/06，仅背景层） -->
@@ -42,7 +44,7 @@
 
             <div class="cx-window">
                 <div class="cx-tape" id="cxTape">
-                    <img id="cxTapeImg" src="celeste-collectables/cassette/idle00.png" alt="磁带" decoding="async">
+                    <img id="cxTapeImg" src="celeste-collectables/cassette/idle00.png" alt="磁带" decoding="async" loading="lazy">
                 </div>
                 <span class="win-caption">SIDE A · 环境循环</span>
             </div>
@@ -150,7 +152,7 @@
 <!-- 第六章 CH6_OLDLADY：老奶奶 × Madeline 对话层（走近 NPC 按 ↑ / 点提示） -->
 <div class="cx-dlg" id="cxDlg" role="dialog" aria-live="polite" hidden>
     <div class="cx-dlg-box">
-        <img class="cx-dlg-face" id="cxDlgFace" src="Atlases/Portraits/granny/normal00.png" alt="" aria-hidden="true">
+        <img class="cx-dlg-face" id="cxDlgFace" src="Atlases/Portraits/granny/normal00.png" alt="" aria-hidden="true" loading="lazy" decoding="async">
         <div class="cx-dlg-main">
             <p class="cx-dlg-name" id="cxDlgName">老奶奶</p>
             <p class="cx-dlg-text"><span id="cxDlgText"></span><i class="cx-dlg-caret" id="cxDlgCaret" hidden></i></p>

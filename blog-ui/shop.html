@@ -6,10 +6,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
     <link rel="icon" href="icon/OIP.webp?v=20261105a" type="image/webp">
-<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/text-fx.css?v=20261004a">
-<link rel="stylesheet" href="css/shop.css?v=20261107a">
+    <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/text-fx.css?v=20261128b">
+<link rel="stylesheet" href="css/shop.css?v=20261128b">
 
+    <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
 <div id="shopMemo">
@@ -28,7 +32,7 @@
     <img src="celeste-gui/mymountain_icon.png" alt="My Mountain" loading="lazy" decoding="async">
 </button>
 
-<audio id="bgmPlayer"></audio>
+<audio preload="none" id="bgmPlayer"></audio>
 
 <!-- 第三章 lvl_0x-a 大厅：后台 canvas 由 shop.js 按原版 tileset/贴花运行时绘制 -->
 <div id="sceneZoom">
@@ -59,12 +63,12 @@
 
 <!-- 白色省略号互动按钮：中 = 前台服务铃（召唤 Oshiro），右 = 留言簿（备忘录） -->
 <button class="dot-bubble" id="dotMid" aria-label="摇铃召唤 Oshiro" title="摇铃召唤 Oshiro">
-    <img class="dot-layer dot-idle" src="Atlases/Gui/hover/idle.png" alt="">
-    <img class="dot-layer dot-hover" src="Atlases/Gui/hover/resort.png" alt="">
+    <img class="dot-layer dot-idle" src="Atlases/Gui/hover/idle.png" alt="" loading="lazy" decoding="async">
+    <img class="dot-layer dot-hover" src="Atlases/Gui/hover/resort.png" alt="" loading="lazy" decoding="async">
 </button>
 <button class="dot-bubble" id="dotRight" aria-label="打开留言簿" title="打开留言簿">
-    <img class="dot-layer dot-idle" src="Atlases/Gui/hover/idle.png" alt="">
-    <img class="dot-layer dot-hover" src="Atlases/Gui/hover/highlight.png" alt="">
+    <img class="dot-layer dot-idle" src="Atlases/Gui/hover/idle.png" alt="" loading="lazy" decoding="async">
+    <img class="dot-layer dot-hover" src="Atlases/Gui/hover/highlight.png" alt="" loading="lazy" decoding="async">
 </button>
 
 <div id="gameDialog">

@@ -370,11 +370,6 @@ body::before {
     letter-spacing: 1px;
 }
 @font-face {
-    font-family: 'CelesteZH';
-    src: url('../fonts/NotoSansCJKsc-Medium.otf') format('opentype');
-    font-display: swap;
-}
-@font-face {
     font-family: 'Press Start 2P';
     src: url('../celeste-font-en/PressStart2P-Regular.ttf') format('truetype');
     font-display: swap;
@@ -649,11 +644,6 @@ body::before {
     border-image: url('../celeste-portraits/textbox/madeline.webp') 30 fill round;
     padding: 8px 16px;
     box-shadow: none;
-}
-@font-face {
-    font-family: 'CelesteZH';
-    src: url('../fonts/NotoSansCJKsc-Medium.otf') format('opentype');
-    font-display: swap;
 }
 #gameDialog {
     position: fixed;

@@ -6,9 +6,10 @@
     <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
     <link rel="icon" href="icon/OIP.webp?v=20261105a" type="image/webp">
     <title>AI Key Setup - Celeste Blog</title>
-    <link rel="stylesheet" href="css/common.css?v=20261104a">
+    <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
+    <link rel="stylesheet" href="css/common.css?v=20261128b">
     <link rel="preload" href="celeste-font-en/Renogare-Regular.otf" as="font" type="font/otf" crossorigin>
-    <link rel="preload" href="fonts/NotoSansCJKsc-Medium.otf" as="font" type="font/otf" crossorigin>
+    <link rel="preload" href="fonts/zh-core.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="css/auth.css?v=20261025b">
     <style>
         html, body { background: #05060a; }
@@ -115,11 +116,6 @@
         .intro-overlay canvas { display: block; width: 100%; height: 100%; }
 
         /* Madeline 对话框 */
-        @font-face {
-            font-family: 'CelesteZH';
-            src: url('fonts/NotoSansCJKsc-Medium.otf') format('opentype');
-            font-display: swap;
-        }
         #gameDialog {
             position: fixed;
             left: 50%;
@@ -207,6 +203,7 @@
         }
         @keyframes spin { to { transform: rotate(360deg); } }
     </style>
+    <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
     <div class="stars"></div>
@@ -215,7 +212,7 @@
 
     <div id="app">
         <div class="setup-box">
-            <img class="register-madeline" src="celeste-portraits/madeline/peaceful00.png" alt="Madeline">
+            <img class="register-madeline" src="celeste-portraits/madeline/peaceful00.png" alt="Madeline" loading="lazy" decoding="async">
             <h2>AI ASSISTANT SETUP</h2>
             <p class="sub">Choose how Madeline powers her AI voice.</p>
 
@@ -289,7 +286,7 @@
     </div>
 
     <div id="gameDialog">
-        <div id="gameDialogPortrait"><img id="gameDialogPortraitImg" src="celeste-portraits/madeline/peaceful00.png" alt="Madeline"></div>
+        <div id="gameDialogPortrait"><img id="gameDialogPortraitImg" src="celeste-portraits/madeline/peaceful00.png" alt="Madeline" loading="lazy" decoding="async"></div>
         <div id="gameDialogBody">
             <div id="gameDialogName">Madeline</div>
             <div id="gameDialogText"></div>

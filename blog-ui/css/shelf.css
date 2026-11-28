@@ -4,7 +4,6 @@
 * { box-sizing:border-box; margin:0; padding:0; }
 /* 字体：全部本地文件，杜绝外网依赖（Google Fonts 是 render-blocking，被墙时整页字体回退） */
 @font-face { font-family:'Renogare'; src:url('../celeste-font-en/Renogare-Regular.otf') format('opentype'); font-weight:400; font-style:normal; font-display:swap; }
-@font-face { font-family:'CelesteZH'; src:url('../fonts/celeste-zh-subset.woff2') format('woff2'), url('../fonts/NotoSansCJKsc-Medium.otf') format('opentype'); font-weight:400 900; font-style:normal; font-display:swap; }
 @font-face { font-family:'Press Start 2P'; src:url('../celeste-font-en/PressStart2P-Regular.ttf') format('truetype'); font-weight:400; font-style:normal; font-display:swap; }
 body { min-height:100vh; background:url('../celeste-gui/shelf-screen.webp') center/cover no-repeat fixed; font-family:'Renogare','CelesteZH','Microsoft YaHei',sans-serif; opacity:0; animation:pageFadeIn .8s ease forwards; }
 /* 梦境场景 + 两个弹层：显式声明字体（此前靠继承，任一中间层被覆盖就整体回退到系统字体） */

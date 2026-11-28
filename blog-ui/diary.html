@@ -6,14 +6,18 @@
     <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
     <link rel="icon" href="icon/OIP.webp?v=20261105a" type="image/webp">
     <title>Madeline - 写日记</title>
-    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Patrick+Hand&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Patrick+Hand&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/chat-widget.css?v=20261025a">
-    <link rel="stylesheet" href="css/diary.css?v=20261109b">
-    <link rel="stylesheet" href="css/text-fx.css?v=20261004a">
+    <link rel="stylesheet" href="css/diary.css?v=20261128b">
+    <link rel="stylesheet" href="css/text-fx.css?v=20261128b">
     <link rel="stylesheet" href="css/diary-inline.css?v=20261110a">
-    <link rel="stylesheet" href="css/badeline-panel.css?v=20261108a">
+    <link rel="stylesheet" href="css/badeline-panel.css?v=20261128b">
     
 
+    <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
     <!-- 情绪场景背景 -->
@@ -54,7 +58,7 @@
     </div>
     </div>
     <!-- BGM 播放器（隐藏，自动播放） -->
-    <audio id="bgmPlayer" loop autoplay>
+    <audio preload="none" id="bgmPlayer" loop data-autoplay>
         <source src="bgm/exhale.mp3" type="audio/mpeg">
     </audio>
 
@@ -104,7 +108,7 @@
         </div>
     </div>
 
-    <script src="js/api.js?v=20261122a"></script>
+<script src="js/api.js?v=20261122a"></script>
     <script src="js/lib/diaryApi.js?v=20261108b"></script>
     <script src="js/lib/sfx.js?v=20261108a"></script>
     <script src="js/badeline-voice.js"></script>

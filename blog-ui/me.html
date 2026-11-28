@@ -6,13 +6,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
     <link rel="icon" href="icon/OIP.webp?v=20261105a" type="image/webp">
-<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
 <link rel="preload" href="celeste-font-en/Renogare-Regular.otf" as="font" type="font/otf" crossorigin>
-<link rel="preload" href="fonts/NotoSansCJKsc-Medium.otf" as="font" type="font/otf" crossorigin>
-<link rel="stylesheet" href="css/me.css?v=20261015b">
+<link rel="preload" href="fonts/zh-core.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="css/me.css?v=20261128b">
+    <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
-<audio id="meBgm" loop autoplay>
+<audio preload="none" id="meBgm" loop data-autoplay>
     <source src="bgm/madeline-and-theo.mp3" type="audio/mpeg">
 </audio>
 <button id="homePosterBtn" title="回到主页 · My Mountain" onclick="location.href='index.html'">
@@ -30,7 +34,7 @@
                 <img class="cePortrait" :src="portraitSrc" alt="" loading="lazy" decoding="async" @error="onPortraitError">
             </div>
             <div class="ceStamps" id="cardStamps">
-                <img v-for="s in stamps" :key="s" :src="'celeste-journal/' + s + '.png'" :alt="s">
+                <img v-for="s in stamps" :key="s" :src="'celeste-journal/' + s + '.png'" :alt="s" loading="lazy" decoding="async">
             </div>
             <img class="cardShine" id="cardShine" src="" alt="" loading="lazy" decoding="async">
         </div>

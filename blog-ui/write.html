@@ -6,16 +6,20 @@
     <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
     <link rel="icon" href="icon/OIP.webp?v=20261105a" type="image/webp">
     <title>Write - Celeste Blog</title>
-    <link rel="stylesheet" href="css/common.css?v=20261104a">
-    <link rel="stylesheet" href="css/text-fx.css?v=20261004a">
+    <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
+    <link rel="stylesheet" href="css/common.css?v=20261128b">
+    <link rel="stylesheet" href="css/text-fx.css?v=20261128b">
     <link rel="stylesheet" href="css/chat-widget.css?v=20261025a">
     <link rel="stylesheet" href="css/write.css?v=20261025a">
-    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
     
+    <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
     <!-- BGM 播放器 -->
-    <audio id="bgmPlayer" loop>
+    <audio preload="none" id="bgmPlayer" loop>
         <source src="bgm/womanbird.mp3" type="audio/mpeg">
     </audio>
 
@@ -63,7 +67,7 @@
         <button class="toolbar-btn" id="toolbarGenBtn" style="border-color:rgba(120,220,255,.5);color:#78dcff;"><img src="celeste-collectables/cassette.png" alt="" loading="lazy" decoding="async">生成文章</button>
     </div>
     <textarea class="write-body" id="articleBody" placeholder="Start writing... Markdown supported" v-model="body"></textarea>
-    <script src="js/write-1.js?v=20261015b"></script>
+<script src="js/write-1.js?v=20261015b"></script>
     <div class="char-count" id="charCount">{{ body.length }} chars</div>
     <div id="imgPreviewBar" style="display:flex;gap:10px;flex-wrap:wrap;margin:4px 0 10px;">
         <img v-for="(s, ii) in imgSrcs" :key="s + '-' + ii" :src="s" style="max-height:84px;max-width:140px;object-fit:contain;border-radius:6px;border:1px solid rgba(138,43,226,.35);background:rgba(30,27,75,.4);" loading="lazy" decoding="async">

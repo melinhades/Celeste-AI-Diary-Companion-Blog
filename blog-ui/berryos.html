@@ -11,10 +11,6 @@
     font-family: 'Renogare';
     src: url('celeste-font-en/Renogare-Regular.otf') format('opentype');
   }
-  @font-face {
-    font-family: 'CelesteZH';
-    src: url('fonts/NotoSansCJKsc-Medium.otf') format('opentype');
-  }
   /* PPT 播放器用模板原版字体 */
   @font-face {
     font-family: 'RenoTpl';
@@ -48,7 +44,7 @@
      约定：任何桌面文件只要生成如下结构即可自动拥有 hover/选中/双击进入：
      <div class="deskicon" data-href="可选跳转地址"
           style="--x:中心%;--y:顶部%;--w:图标宽cqw;">
-       <div class="di-img"><img src="..."></div>
+       <div class="di-img"><img src="..." loading="lazy" decoding="async"></div>
        <span class="di-label">文件名</span>
      </div>
      所有图标格子（--cell-w）尺寸完全一致；文件名过长时居中探出格子，不影响框大小。
@@ -347,6 +343,8 @@
   }
 
 </style>
+    <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
+    <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
   <div id="stage">
@@ -355,7 +353,7 @@
          :data-href="ic.href" :data-player="ic.player"
          :class="{ selected: selected === ic.id }"
          :style="'--x:' + ic.x + '%;--y:' + ic.y + '%;--w:' + ic.w + 'cqw;'">
-      <div class="di-img"><img :src="ic.img" :alt="ic.label"></div>
+      <div class="di-img"><img :src="ic.img" :alt="ic.label" loading="lazy" decoding="async"></div>
       <span class="di-label">{{ ic.label }}</span>
     </div>
 
@@ -364,20 +362,20 @@
          :data-ppt-id="pc.itemId"
          :class="{ selected: selected === pc.id }"
          :style="'--x:' + pc.x + '%;--y:' + pc.y + '%;--w:6.672cqw;'">
-      <div class="di-img"><img src="Atlases/WaveDashing/desktop/wavedashing_icon.png" :alt="pc.label"></div>
+      <div class="di-img"><img src="Atlases/WaveDashing/desktop/wavedashing_icon.png" :alt="pc.label" loading="lazy" decoding="async"></div>
       <span class="di-label">{{ pc.label }}</span>
     </div>
 
-    <img id="icoRecycle" class="ico" src="Atlases/WaveDashing/desktop/recyclebin_icon.png" alt="回收站">
+    <img id="icoRecycle" class="ico" src="Atlases/WaveDashing/desktop/recyclebin_icon.png" alt="回收站" loading="lazy" decoding="async">
     <div id="lblRecycle">回收站</div>
 
     <div id="taskbar"></div>
     <div id="startBtn"></div>
-    <img id="startBerry" src="Atlases/WaveDashing/desktop/startberry.png" alt="BerryOS">
+    <img id="startBerry" src="Atlases/WaveDashing/desktop/startberry.png" alt="BerryOS" loading="lazy" decoding="async">
     <div id="startText" class="tasktext">BerryOS</div>
     <div id="clock" class="tasktext">{{ clockText }}</div>
 
-    <img id="bird" src="Atlases/WaveDashing/desktop/cursor.png" alt="cursor">
+    <img id="bird" src="Atlases/WaveDashing/desktop/cursor.png" alt="cursor" loading="lazy" decoding="async">
 
     <!-- PPT 播放器：6 页由 JS 按 SLIDES 数据渲染（以后换成 AI 生成的月度 JSON）。
          所有页常驻 #pptTurnBox：转场时只改 transform / mask，不搬 DOM -->
@@ -1151,7 +1149,7 @@
             })();
           }
         },
-        /** 图片异步返回后，按 data-key 热替换对应图位；占位框会就地升级成 <img> */
+        /** 图片异步返回后，按 data-key 热替换对应图位；占位框会就地升级成 <img loading="lazy" decoding="async"> */
         patchImage: function (key, src) {
           if (!key || !src) return false;
           var el = turnBox.querySelector('.it[data-key="' + key + '"]');

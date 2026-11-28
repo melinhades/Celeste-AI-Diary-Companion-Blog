@@ -42,6 +42,7 @@
     .toast.show { opacity: 1; }
   </style>
   <!-- 从 index 的鸟图标飞过来后接着显示同款加载层（视觉见 css/index-bird.css） -->
+  <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
   <link rel="stylesheet" href="css/index-bird.css?v=20261107c">
   <!-- 复用原实时聊天室（messages.html）的玻璃聊天面板 -->
   <link rel="stylesheet" href="css/messages.css?v=20261109a">
@@ -122,6 +123,7 @@
       .chat-toggle { bottom: 18px; }
     }
   </style>
+  <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
   <!-- index 点鸟飞走后铺的就是这一层统一加载层（夜空 + 雪花 + 跑动 Madeline），
@@ -131,7 +133,7 @@
     <div class="ld-stars2"></div>
     <canvas id="ldSnowCanvas"></canvas>
     <div class="ld-snow-strip"></div>
-    <div class="loading-madeline"><img class="loading-madeline-sprite" src="celeste-gui/loading/loading-sprite.png" alt="" aria-hidden="true" decoding="async" draggable="false"></div>
+    <div class="loading-madeline"><img class="loading-madeline-sprite" src="celeste-gui/loading/loading-sprite.png" alt="" aria-hidden="true" decoding="async" draggable="false" loading="lazy"></div>
     <div class="loading-text">LOADING<span class="loading-dots"></span></div>
   </div>
   <canvas id="scene" aria-label="第九章铭记场景：明亮星海中的浮空跳板与月球生物"></canvas>
@@ -181,7 +183,7 @@
                     </template>
                     <template v-else>
                       <div v-if="it.chain" class="av placeholder"></div>
-                      <div v-else-if="it.isBird" class="av bird"><img src="Atlases/WaveDashing/Bird%20Clip%20Art.png" alt="bird"></div>
+                      <div v-else-if="it.isBird" class="av bird"><img src="Atlases/WaveDashing/Bird%20Clip%20Art.png" alt="bird" loading="lazy" decoding="async"></div>
                       <div v-else class="av" :style="{background: 'hsl(' + it.hue + ' 52% 55%)'}">{{ it.initial }}</div>
                       <div class="body">
                         <div v-if="!it.chain" class="nm">{{ it.name }}</div>
@@ -200,7 +202,7 @@
             <div class="chat-input-row" id="chatInputRow" v-show="pane === 'chat'">
               <div class="emoji-wrap">
                 <button type="button" id="emojiBtn" class="emoji-btn" title="插入表情" aria-label="插入表情" @click.stop="emojiOpen = !emojiOpen">
-                  <img src="Atlases/Portraits/madeline/peaceful00.png" alt="表情" decoding="async">
+                  <img src="Atlases/Portraits/madeline/peaceful00.png" alt="表情" decoding="async" loading="lazy">
                 </button>
                 <div id="emojiPanel" class="emoji-panel" :class="{open: emojiOpen}" @click.stop>
                   <div class="emoji-tabs">
