@@ -115,3 +115,6 @@ docs/测试体系.md
 
 ### 本地 Agent 工作数据（记忆、任务日志），与项目源码无关 ###
 .workbuddy/
+
+### Milvus standalone 的持久化卷（etcd / minio / milvus 数据），由 docker-compose.milvus.yml 生成 ###
+volumes/

@@ -98,6 +98,24 @@
             <artifactId>archunit-junit5</artifactId>
             <scope>test</scope>
         </dependency>
+
+        <!-- Milvus 向量库（ANN 检索）：默认不启用，rag.vector.store=milvus 时才走这条链路。
+             版本由父 pom 的 dependencyManagement 锁定。 -->
+        <dependency>
+            <groupId>io.milvus</groupId>
+            <artifactId>milvus-sdk-java</artifactId>
+            <exclusions>
+                <!-- 传递依赖链 milvus-sdk → azure-storage-blob → azure-storage-common → jackson-dataformat-xml。
+                     只要它进了 classpath，Spring MVC 就会注册 MappingJackson2XmlHttpMessageConverter，
+                     而 XML 转换器排在 JSON 前面、又能匹配 Accept: */*，于是所有 @RestController 的
+                     响应从 JSON 变成 XML（Content-Type: application/xml），前端全线解析失败。
+                     本项目不走 Azure Blob（Milvus 用 MinIO），排除后无副作用。 -->
+                <exclusion>
+                    <groupId>com.fasterxml.jackson.dataformat</groupId>
+                    <artifactId>jackson-dataformat-xml</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
     </dependencies>
 
     <build>

@@ -593,6 +593,19 @@ ai.max-retries=1                # retries for 5xx / timeout
 ai.circuit.failure-threshold=5  # consecutive failures before opening
 ai.circuit.open-duration=30000  # open circuit cooldown (ms)
 
+# Vector store: mysql (default, zero external dependency) / milvus (optional ANN index)
+# Milvus is only used when RAG_VECTOR_STORE=milvus; it degrades to MySQL automatically if unreachable.
+rag.vector.store=${RAG_VECTOR_STORE:mysql}
+rag.milvus.host=${MILVUS_HOST:127.0.0.1}
+rag.milvus.port=${MILVUS_PORT:19530}
+rag.milvus.timeout-ms=${MILVUS_TIMEOUT_MS:3000}
+# HNSW + COSINE: M = neighbors per node, efConstruction = build quality, ef = search queue
+rag.milvus.hnsw.m=16
+rag.milvus.hnsw.ef-construction=200
+rag.milvus.search.ef=64
+# Backfill existing embeddings from MySQL into Milvus on startup (idempotent, async)
+rag.milvus.backfill-on-startup=${MILVUS_BACKFILL_ON_STARTUP:true}
+
 # JWT (env-configurable)
 jwt.secret=${JWT_SECRET:MszluBlogJwtSecretKey2026AbcXyz789}
 jwt.expiration=2592000000

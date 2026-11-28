@@ -95,6 +95,11 @@ blog/
 - **圆桌引擎**（`service/ai/roundtable/`）：Session CAS 起跑门、连接代际（防旧连接误杀新连接）、3 秒重连宽限回放、分块推送 + 前端按自然节奏打字、ConsensusTracker 提取共识/分歧。
 - **情绪体系有两套，别混**：日记页 7 值（默认/可爱/不安/不开心/惊讶/怨恨/无语，非法回落默认）；Badeline 15 态（回复前缀 `[emotion:xxx]` 驱动立绘 + 语音）。
 - **RAG**：`MemoryServiceImpl.searchContext()` → `ContextChunk{source,text,label,relevanceScore}`；打分含相似度阈值 0.3、时间衰减 τ=30 天、分源配额 memory/diary/lore = 0.4/0.4/0.2。
+- **向量存储（双实现，可切）**：接口 `service/vector/VectorStore`。
+  - `MysqlVectorStore`（默认）：TEXT 列存 JSON 向量 + 进程内 10 分钟缓存 + 全量余弦。
+  - `MilvusVectorStore`：HNSW + COSINE，按 `user_id` 标量过滤做 ANN → 按主键回 MySQL 回表 → 同一份 `RetrievalScorer` 精排；异常熔断 60s 自动降级 MySQL；启动异步回填存量向量。
+  - 开关 `rag.vector.store=mysql|milvus`（默认 mysql，零外部依赖）。Milvus 起法：`docker compose -f docker-compose.milvus.yml up -d`。
+  - **坑**：`milvus-sdk-java` 传递依赖带进 `jackson-dataformat-xml`，会让 Spring MVC 把所有接口的响应变成 XML，pom 里已排除，别去掉。
 
 ## 7. 配置与密钥（不要写进文档、不要提交）
 

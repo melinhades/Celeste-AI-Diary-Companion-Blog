@@ -68,6 +68,14 @@
         <Bug pattern="EI_EXPOSE_REP2"/>
     </Match>
 
+    <!-- Milvus 向量存储：relational（MySQL 权威实现）与 gateway（向量库适配层）都是容器单例，
+         由 VectorStoreConfig 注入并按 Spring 生命周期管理；这里必须持有同一实例做「降级到 MySQL」，
+         防御性拷贝会切断降级链路。 -->
+    <Match>
+        <Class name="com.mszlu.blog.impl.MilvusVectorStore"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+
     <!-- ========== 临时排除（附移除条件） ========== -->
 
     <!-- 含未提交 faceEmotion WIP 改动的冻结类，WIP 合并后逐个移除本条目 -->
