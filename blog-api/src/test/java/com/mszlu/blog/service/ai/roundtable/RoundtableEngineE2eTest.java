@@ -61,6 +61,17 @@ class RoundtableEngineE2eTest {
             this.tag = tag;
         }
 
+        /**
+         * 必须重写 5 参版本：引擎为了限长会走 chat(msgs, json, model, userId, maxTokens)，
+         * 只重写 2 参会漏到这里，直接打到真实 HTTP（测试环境无 Key，executeChat 返回 null），
+         * 表现为「会议刚开场就提前收尾」——四个 E2E 用例会一起红。
+         * 以后 AiClient 再加新重载，这个桩也要跟着补一条委托。
+         */
+        @Override
+        public String chat(List<AiMessage> messages, boolean jsonMode, String model, String userId, int maxTokens) {
+            return chat(messages, jsonMode);
+        }
+
         @Override
         public String chat(List<AiMessage> messages, boolean jsonMode) {
             String sys = messages.isEmpty() ? "" : String.valueOf(messages.get(0).getContent());
@@ -421,6 +432,9 @@ class RoundtableEngineE2eTest {
             assertTrue(transcriptAtJoin >= 4, "会前先攒够快照内容");
 
             // 通过真实 controller 的 observe() 加入（mock 登录态）
+            // 注意：watcher 不是会话属主，observe() 会走「隐私会议拒绝旁听」分支并写 403，
+            // 这里必须先置公开，否则拿不到 emitter（表现为 getWriter() 返回 null 的 NPE）
+            session.setPublicVisible(true);
             TokenService tokenService = mock(TokenService.class);
             SysUser watcher = new SysUser();
             watcher.setId("777");

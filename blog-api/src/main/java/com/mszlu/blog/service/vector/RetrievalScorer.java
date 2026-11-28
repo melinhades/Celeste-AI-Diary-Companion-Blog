@@ -1,10 +1,16 @@
 package com.mszlu.blog.service.vector;
 
+import com.mszlu.blog.dao.pojo.DocumentChunk;
+import com.mszlu.blog.dao.pojo.Memory;
+
 /**
  * 检索打分的纯函数集合：余弦相似度、时间衰减、重要性融合。
  * <p>
  * 单独抽出来是为了让离线调参工具能用同一套公式跑网格搜索，
  * 避免在测试里复制一份实现导致口径漂移。
+ * <p>
+ * 另外 {@link #scoreMemory} / {@link #scoreDiary} 把「各集合的融合策略」也收敛到这里：
+ * MySQL 全量实现与 Milvus ANN 实现必须给出同一个分数，否则换存储会悄悄改变召回排序。
  */
 public final class RetrievalScorer {
 
@@ -58,5 +64,27 @@ public final class RetrievalScorer {
         double f = Math.max(0.0, Math.min(1.0, floor));
         int imp = Math.max(1, Math.min(10, importance));
         return f + (1.0 - f) * (imp / 10.0);
+    }
+
+    /**
+     * 记忆的融合分：相似度 × 时间衰减（优先用 lastMentionedTime）× 重要性权重。
+     * <p>
+     * 是 MySQL 实现与 Milvus 实现唯一认可的算法，改公式只改这里。
+     */
+    public static double scoreMemory(Memory memory, double similarity,
+                                     int tauDays, double importanceFloor, long nowMs) {
+        Long tRef = memory.getLastMentionedTime() != null
+                ? memory.getLastMentionedTime() : memory.getCreateDate();
+        return similarity
+                * timeDecay(tRef, tauDays, nowMs)
+                * importanceWeight(memory.getImportance(), importanceFloor);
+    }
+
+    /**
+     * 日记分片的融合分：相似度 × 时间衰减。
+     * 公共设定（lore）不走这里，它直接用相似度、不随时间衰减。
+     */
+    public static double scoreDiary(DocumentChunk chunk, double similarity, int tauDays, long nowMs) {
+        return similarity * timeDecay(chunk.getCreateDate(), tauDays, nowMs);
     }
 }

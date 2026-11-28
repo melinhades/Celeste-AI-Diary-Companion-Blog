@@ -108,6 +108,10 @@ public class MysqlVectorStore implements VectorStore {
         LambdaQueryWrapper<Memory> pool = new LambdaQueryWrapper<>();
         pool.eq(Memory::getUserId, query.getUserId());
         pool.isNotNull(Memory::getEmbedding);
+        // 候选窗口必须按时间倒序：无 ORDER BY 的 LIMIT 返回的是物理顺序（最早写入的 N 条），
+        // 用户记忆超过窗口后，新写的记忆永远进不了候选池，表现为"AI 记不住最近的事"。
+        // orderBy 必须在 last() 之前，否则 limit 会拼在 order by 前面导致 SQL 语法错误。
+        pool.orderByDesc(Memory::getCreateDate);
         pool.last("limit " + memoryRecallLimit);
 
         List<VectorHit> hits = new ArrayList<>();
@@ -120,10 +124,8 @@ public class MysqlVectorStore implements VectorStore {
             if (sim <= similarityThreshold) {
                 continue;
             }
-            Long tRef = m.getLastMentionedTime() != null ? m.getLastMentionedTime() : m.getCreateDate();
-            double finalScore = sim
-                    * RetrievalScorer.timeDecay(tRef, decayTauDays, System.currentTimeMillis())
-                    * RetrievalScorer.importanceWeight(m.getImportance(), importanceFloor);
+            double finalScore = RetrievalScorer.scoreMemory(m, sim, decayTauDays, importanceFloor,
+                    System.currentTimeMillis());
             hits.add(VectorHit.ofMemory(m, sim, finalScore));
         }
         return hits;
@@ -134,6 +136,8 @@ public class MysqlVectorStore implements VectorStore {
         LambdaQueryWrapper<DocumentChunk> pool = new LambdaQueryWrapper<>();
         pool.eq(DocumentChunk::getUserId, query.getUserId());
         pool.isNotNull(DocumentChunk::getEmbedding);
+        // 同上：按时间倒序取最近窗口，避免旧分片占满名额导致新日记检索不到
+        pool.orderByDesc(DocumentChunk::getCreateDate);
         pool.last("limit " + diaryRecallLimit);
 
         List<VectorHit> hits = new ArrayList<>();
@@ -146,8 +150,7 @@ public class MysqlVectorStore implements VectorStore {
             if (sim <= similarityThreshold) {
                 continue;
             }
-            double finalScore = sim
-                    * RetrievalScorer.timeDecay(c.getCreateDate(), decayTauDays, System.currentTimeMillis());
+            double finalScore = RetrievalScorer.scoreDiary(c, sim, decayTauDays, System.currentTimeMillis());
             hits.add(VectorHit.ofChunk(c, sim, finalScore));
         }
         return hits;
@@ -201,6 +204,9 @@ public class MysqlVectorStore implements VectorStore {
         chunk.setEmbedding(JSON.toJSONString(record.getEmbedding()));
         chunk.setCreateDate(record.getCreateDate());
         chunkMapper.insert(chunk);
+        // 主键由 MyBatis-Plus 的 ASSIGN_ID 在 insert 时生成，必须回填给 record，
+        // 否则索引层（Milvus）拿不到 id，写进去的向量无法回表。
+        record.setId(chunk.getId());
     }
 
     @Override
@@ -255,7 +261,8 @@ public class MysqlVectorStore implements VectorStore {
         }
     }
 
-    private float[] parseVec(String json) {
+    /** 把 TEXT 列的 JSON 数组解析成向量；供索引回填等场景复用 */
+    static float[] parseVec(String json) {
         try {
             JSONArray arr = JSON.parseArray(json);
             float[] out = new float[arr.size()];
