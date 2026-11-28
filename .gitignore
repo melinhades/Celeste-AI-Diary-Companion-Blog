@@ -66,6 +66,8 @@ blog-ui/celeste-sounds/
 blog-ui/fonts/*
 # 只放行网页用的子集 woff2（16.5MB 原 otf 仍忽略，仅供 tools/build_readme_fonts.py 本地渲染 README）
 !blog-ui/fonts/celeste-zh-subset.woff2
+# 分片字体（tools/build_zh_font_slices.py 生成）：线上必须存在，否则 @font-face 全部 404
+!blog-ui/fonts/zh-*.woff2
 blog-ui/icon/
 blog-ui/namespace/
 blog-ui/save/
