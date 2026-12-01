@@ -1247,6 +1247,31 @@ public class DiaryServiceImpl implements DiaryService {
     }
 
     /** 写一个 SSE 事件帧（不记录，供无法续读的端点使用） */
+    /**
+     * SSE 预热帧：头设好之后立刻写一个注释帧并 flush。
+     * <p>
+     * 目的不是送数据，而是<b>让浏览器立刻拿到响应头</b>。原来的顺序是
+     * 「进 prepare（含一次 embedding 网络往返，实测 300-410ms）→ 调上游等首帧 → 才写第一个字节」，
+     * 这段时间前端连响应都没有，用户看到的是纯白屏。
+     * <p>
+     * 注释帧以 ':' 开头，EventSource 规范里会被忽略，不会触发任何 event 回调，
+     * 也不占 seq（不进续读缓冲），对现有前端零影响。
+     * <p>
+     * 必须在 setHeader 之后调用：flushBuffer 会提交响应，之后再改头就无效了。
+     * <p>
+     * 包级可见（不是 private）是为了让测试能直接断言"首帧先到"，不需要把整个对话链路 mock 起来。
+     */
+    void sseWarmup(jakarta.servlet.http.HttpServletResponse response) {
+        try {
+            java.io.PrintWriter w = response.getWriter();
+            w.write(": warming\n\n");
+            w.flush();
+            response.flushBuffer();
+        } catch (Exception ignored) {
+            // 预热只是体感优化：失败就退回原来的行为，不影响后续事件
+        }
+    }
+
     private void sseEvent(jakarta.servlet.http.HttpServletResponse response, String event, String data)
             throws java.io.IOException {
         writeSseFrame(response, event, data, 0);
@@ -1660,6 +1685,8 @@ public class DiaryServiceImpl implements DiaryService {
     @Override
     public void badelineChatStream(String message, List<ChatTurn> history, List<HeartItem> hearts,
                                    jakarta.servlet.http.HttpServletResponse response) {
+        // 首字延迟的计时零点：从进方法就开始算，用户等待的每一毫秒都在这条线上
+        long requestStart = System.currentTimeMillis();
         response.setContentType("text/event-stream;charset=UTF-8");
         response.setHeader("Cache-Control", "no-cache");
         response.setHeader("X-Accel-Buffering", "no");
@@ -1674,14 +1701,26 @@ public class DiaryServiceImpl implements DiaryService {
             return;
         }
 
+        // 先 flush 一个注释帧：前端立刻拿到响应头，"正在输入"马上可见，
+        // 不必等下面的 prepare（含一次 embedding 往返）跑完
+        sseWarmup(response);
+        boolean traceOwner = aiTraceRecorder.begin("badeline_chat", user.getId(),
+                message.length() > 60 ? message.substring(0, 60) : message);
+
         BadelinePrompt ctx;
+        long prepareStart = System.currentTimeMillis();
         try {
             ctx = prepareBadelinePrompt(user, message, history, hearts);
         } catch (Exception e) {
             log.warn("badeline 流式准备失败 userId={}", user.getId(), e);
+            if (traceOwner) {
+                aiTraceRecorder.end(false, e);
+            }
             sseError(response, "准备对话失败");
             return;
         }
+        // 这段串行跑两次 DB 查询 + 一次 embedding 网络往返，是首字延迟里"本地那部分"的全部
+        aiTraceRecorder.mark("prepare", "对话准备(DB+embed)", prepareStart, null);
 
         StringBuilder full = new StringBuilder();      // 模型原始输出（日志用）
         StringBuilder rawBuf = new StringBuilder();    // 尚未处理的流片段
@@ -1692,10 +1731,19 @@ public class DiaryServiceImpl implements DiaryService {
         boolean[] failed = {false};                    // 上游/生成失败
         String[] streamRet = {null};                   // streamChat 返回值：null = 上游中途失败
         String[] emotionOut = {""};
+        boolean[] firstFrameDone = {false};            // 首帧是否已记账（只记一次）
 
         try {
             streamRet[0] = aiClient.streamChat(ctx.messages, delta -> {
                 if (delta == null || delta.isEmpty()) return;
+                // 首个增量到达 == 首字延迟的终点；从这之后都是"边出边看"，
+                // 所以这条埋点单独记，才能和上游排队时间区分开
+                if (!firstFrameDone[0]) {
+                    firstFrameDone[0] = true;
+                    long ttft = System.currentTimeMillis() - requestStart;
+                    aiTraceRecorder.mark("ttft", "上游首帧", requestStart, null);
+                    log.info("badeline 首字延迟 userId={} ttft={}ms", ctx.userId, ttft);
+                }
                 full.append(delta);
                 rawBuf.append(delta);
                 try {
@@ -1753,6 +1801,9 @@ public class DiaryServiceImpl implements DiaryService {
         // 客户端中途断开：不再写响应；原始模型输出照常落日志，收尾完整
         if (aborted[0]) {
             safeWriteBadelineLog(ctx, full.toString(), emitted.toString(), "client_aborted");
+            if (traceOwner) {
+                aiTraceRecorder.end(false, null);
+            }
             return;
         }
         // streamChat 返回 null 表示上游中途失败/未拿到内容：即使已有部分文本，也要以 error 收口
@@ -1778,6 +1829,9 @@ public class DiaryServiceImpl implements DiaryService {
             } catch (java.io.IOException io) {
                 log.info("badeline SSE 收尾写入中断 userId={}", ctx.userId);
                 safeWriteBadelineLog(ctx, full.toString(), emitted.toString(), "client_aborted");
+                if (traceOwner) {
+                    aiTraceRecorder.end(false, null);
+                }
                 return;
             }
         }
@@ -1791,6 +1845,9 @@ public class DiaryServiceImpl implements DiaryService {
         safeWriteBadelineLog(ctx, full.toString(), emitted.toString(), filterReason);
 
         if (failed[0] || full.length() == 0) {
+            if (traceOwner) {
+                aiTraceRecorder.end(false, null);
+            }
             sseError(response, "生成失败");
             return;
         }
@@ -1805,6 +1862,9 @@ public class DiaryServiceImpl implements DiaryService {
             sseEvent(response, "done", JSON.toJSONString(done));
         } catch (java.io.IOException io) {
             log.info("badeline SSE done 写入中断 userId={}", ctx.userId);
+        }
+        if (traceOwner) {
+            aiTraceRecorder.end(true, null);
         }
     }
 

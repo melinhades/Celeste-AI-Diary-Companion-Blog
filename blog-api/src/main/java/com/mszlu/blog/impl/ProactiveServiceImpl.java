@@ -25,7 +25,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
-import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -176,7 +175,11 @@ public class ProactiveServiceImpl implements ProactiveService {
             try {
                 emitter.send(SseEmitter.event().comment("ping"));
             } catch (Exception e) {
-                emitter.complete();
+                // 客户端已经走了（关页、刷新、切网络），此时响应不可写。
+                // 再调 emitter.complete() 会在内部 flushBuffer 抛 AsyncRequestNotUsableException，
+                // 异常从定时线程一路溅到 DispatcherServlet 的错误分发，刷两屏无意义堆栈。
+                // 摘订阅 + 停心跳就够了：连接已经没了，没有需要优雅收尾的读者。
+                removeSubscriber(userId, emitter);
             }
         }, HEARTBEAT_SECONDS, HEARTBEAT_SECONDS, TimeUnit.SECONDS);
 
@@ -208,8 +211,10 @@ public class ProactiveServiceImpl implements ProactiveService {
             try {
                 emitter.send(SseEmitter.event().name("bubble").data(payload));
                 log.info("主动消息已推送给用户 {}", userId);
-            } catch (IOException e) {
-                log.warn("推送失败，移除连接: userId={}", userId);
+            } catch (Exception e) {
+                // 不只是 IOException：emitter 已完成/超时后 send 抛 IllegalStateException，
+                // 客户端断开后 6.1 抛 AsyncRequestNotUsableException。推送是尽力而为，一律摘掉。
+                log.warn("推送失败，移除连接: userId={}, cause={}", userId, e.getClass().getSimpleName());
                 removeSubscriber(userId, emitter);
             }
         }

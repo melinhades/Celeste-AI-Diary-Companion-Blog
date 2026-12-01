@@ -236,6 +236,29 @@ public class AiTraceRecorder {
         }
     }
 
+    /**
+     * 记录一个不带输入输出、只关心耗时的节点。
+     * <p>
+     * 用于首字延迟拆解：`llm` 步骤记的是整次调用（流式下要等流结束），
+     * 看不出「首帧什么时候到」。没有这个节点，就分不清慢在上游排队、
+     * prefill 还是本地准备（DB + embedding），优化只能靠猜。
+     * <p>
+     * 借用 existing 的 startOffsetMs + durationMs：前者是相对链路起点的偏移，
+     * 后者是这一段本身的耗时，两条一起看就能还原时间线。
+     */
+    public void mark(String type, String name, long startedAt, Object meta) {
+        TraceState state = CURRENT.get();
+        if (state == null) {
+            return;
+        }
+        try {
+            addStep(state, type, name, null, null, null, null,
+                    System.currentTimeMillis() - startedAt, OK, null, meta);
+        } catch (Exception e) {
+            log.debug("AI 追踪 mark 失败: {}", e.getMessage());
+        }
+    }
+
     /** 记录 token 用量（由 AiClient 在解析响应时回填） */
     public void noteUsage(Integer promptTokens, Integer completionTokens) {
         TraceState state = CURRENT.get();
