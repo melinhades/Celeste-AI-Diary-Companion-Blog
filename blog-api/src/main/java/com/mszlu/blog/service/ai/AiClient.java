@@ -13,6 +13,7 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
@@ -26,8 +27,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * AI 客户端 —— 支持用户自定义 API Key 路由
@@ -39,7 +46,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * 熔断粒度：全局（consecutiveFailures / circuitState）。
  *   —— 402（余额不足）按当前 key 区分提示：用户 key 提示"你的 API Key"，系统 key 提示"AI 服务"
- *   —— 429（上游限流）仍全局熔断，因为与 key 无关
+ *   —— 429（上游限流）计入全局熔断，但「降级到快模型」那一轮绕过闸门：
+ *      限流意味着"这家现在不给算"，不是业务坏了，换一家往往立刻就能回
  *
  * 向后兼容：所有现有 chat() / streamChat() / embed() 签名保持不变，
  *   内部自动从 UserThreadLocal 取 userId → resolveKey 选 key。
@@ -90,6 +98,28 @@ public class AiClient {
 
     public String getFastModel() { return fastModel; }
 
+    /**
+     * 辅助调用（插话判定、主持人、摘要、评审等）该用的模型。
+     * <p>
+     * 只有在配了独立快模型端点时才返回 fast-model：否则 fast-model 的名字会被发到主端点，
+     * 而主端点上通常没有这个模型（例如主端点是智谱、fast-model 是 Qwen），直接 400。
+     * 主模型与快模型本来就相同时（单模型零配置）也直接返回主模型，省掉一次无意义的路由判断。
+     */
+    public String fastModelOrMain() {
+        if (fastBaseUrl == null || fastBaseUrl.trim().isEmpty()) {
+            return model;
+        }
+        if (fastModel == null || fastModel.trim().isEmpty() || fastModel.equals(model)) {
+            return model;
+        }
+        return fastModel;
+    }
+
+    /** 当前是否真的启用了独立快模型（与主模型不同端点/模型） */
+    public boolean fastModelEnabled() {
+        return !fastModelOrMain().equals(model);
+    }
+
     /** 主模型名：供需要在异步线程中显式传 userId 的调用方保持原模型语义 */
     public String getModel() { return model; }
 
@@ -128,6 +158,21 @@ public class AiClient {
 
     @Value("${ai.rate-limit.backoff-ms:2000}")
     private long rateLimitBackoffMs;
+
+    /**
+     * 首帧看门狗：上游接受请求后迟迟不吐第一个 token（限流风暴时实测排到过 3 秒、极端几十秒），
+     * 超过这个时间还没有任何增量，就掐掉这条流改走快模型——比让用户盯着"正在输入"强。
+     * 0 表示关闭看门狗。
+     */
+    @Value("${ai.stream.first-frame-timeout-ms:8000}")
+    private int firstFrameTimeoutMs;
+
+    /**
+     * 429 / 首帧超时时是否允许降级到快模型。
+     * BYOK 用户永远不降级：他的 Key 属于他自己的服务商，拿去请求我们配的快模型端点是越权。
+     */
+    @Value("${ai.fallback.fast-on-429:true}")
+    private boolean fastFallbackEnabled;
 
     private final AtomicLong lastRequestAt = new AtomicLong(0);
 
@@ -501,9 +546,15 @@ public class AiClient {
 
     @PostConstruct
     public void init() {
-        var factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(connectTimeout);
-        factory.setReadTimeout(readTimeout);
+        // 普通请求与流式共用一个 java.net.http.HttpClient。
+        // 注意（实测结论，别再按「省握手」解释这个改动）：
+        //   HttpURLConnection 自带 JVM 级 keep-alive 缓存，串行调用本来就会复用连接
+        //   （AiPathPerfTest 实测：10 次 POST 改前改后都是 1 条 TCP 连接）。
+        // 换它的真实理由：HttpURLConnection 的空闲回收与每目标连接数上限（默认 5）不受控，
+        // 并发时容易被动新建连接；JDK 客户端有明确的池与超时语义，且与流式走同一套，
+        // 排查「到底连了几条」时只需要看一处。
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient());
+        factory.setReadTimeout(Duration.ofMillis(readTimeout));
         this.restTemplate = new RestTemplate(factory);
 
         // 启动时校验系统密钥：缺省值/空值/粘贴带空白都会导致上游 401，这里提前暴露并跳过上游请求
@@ -619,6 +670,29 @@ public class AiClient {
 
     private String executeChat(List<AiMessage> messages, boolean jsonMode, String model, String userId,
                                int maxTokens, PromptEvalRecorder.Usage usage) {
+        ChatRound first = runChatRound(messages, jsonMode, model, userId, maxTokens, usage, false);
+        if (!first.ok && first.degradable) {
+            String fast = fallbackModelFor(model, userId);
+            if (fast != null) {
+                log.warn("主模型不可用（{}），降级到快模型重试: {} -> {}", first.reason, model, fast);
+                ChatRound second = runChatRound(messages, jsonMode, fast, userId, maxTokens, usage, true);
+                if (second.ok) {
+                    return second.content;
+                }
+            }
+        }
+        return first.ok ? first.content : null;
+    }
+
+    /**
+     * 一次非流式请求。返回结构而不是裸 null，是因为调用方需要区分「429」和「真的坏了」：
+     * 前者值得换一个服务商再试一次，后者换谁都没用。
+     *
+     * @param bypassCircuit 降级轮次跳过熔断闸门：熔断器和上游限流是两回事，
+     *                      429 风暴会把全局熔断打开，此时若还按闸门走，等于把降级通道也一起关掉
+     */
+    private ChatRound runChatRound(List<AiMessage> messages, boolean jsonMode, String model, String userId,
+                                   int maxTokens, PromptEvalRecorder.Usage usage, boolean bypassCircuit) {
         // 快模型独立路由：仅当本次 model 命中 ai.fast-model 且配置了 ai.fast-base-url 时生效
         boolean fastRoute = fastBaseUrl != null && !fastBaseUrl.trim().isEmpty()
                 && model != null && model.equals(fastModel);
@@ -631,20 +705,20 @@ public class AiClient {
             keySource = KeySource.SYSTEM;
             if (resolvedKey == null) {
                 log.warn("快模型服务未配置：ai.fast-api-key 与 ai.api-key 均为空");
-                return null;
+                return ChatRound.failed();
             }
         } else {
             resolvedKey = resolveKey(userId);
             if (resolvedKey == null) {
                 log.warn("AI 服务未配置：用户 Key 与系统默认 Key 均为空");
-                return null;
+                return ChatRound.failed();
             }
             keySource = currentKeySource(resolvedKey, userId);
         }
         throttle();
-        if (!tryAcquire()) {
-            log.warn("AI 熔断器打开中，本次请求快速失败");
-            return null;
+        if (!bypassCircuit && !tryAcquire()) {
+            log.warn("AI 熔断器打开中，本次请求快速失败（可降级时上层会换快模型）");
+            return ChatRound.degradable("熔断器打开");
         }
         String effModel = fastRoute ? model : chatModelOf(resolvedKey, userId, model);
         JSONObject body = new JSONObject();
@@ -692,18 +766,18 @@ public class AiClient {
                 if (json.containsKey("error")) {
                     log.warn("AI 返回错误: {}", json.getString("error"));
                     onFailure();
-                    return null;
+                    return ChatRound.failed();
                 }
                 JSONArray choices = json.getJSONArray("choices");
                 if (choices == null || choices.isEmpty()) {
                     log.warn("AI 响应无 choices: {}", responseBody);
                     onFailure();
-                    return null;
+                    return ChatRound.failed();
                 }
                 String content = choices.getJSONObject(0).getJSONObject("message").getString("content");
                 log.debug("AI 回复长度: {}", content != null ? content.length() : 0);
                 onSuccess();
-                return content;
+                return ChatRound.ok(content);
             } catch (HttpClientErrorException e) {
                 // 429 限流：可重试，指数退避
                 if (e.getStatusCode().value() == 429 && attempt < rateLimitRetries) {
@@ -716,11 +790,17 @@ public class AiClient {
                     }
                     continue;
                 }
+                if (e.getStatusCode().value() == 429) {
+                    // 退避用尽仍是 429：这叫"这家现在不给算"，不是"请求写错了"。
+                    // 标成可降级，让上层换快模型服务商再试一次，而不是笼统失败。
+                    onFailure();
+                    return ChatRound.degradable("429");
+                }
                 // 其他 4xx：请求本身有问题（参数/鉴权/余额），重试无意义，直接失败。
                 // 注意：失败原因只进日志，绝不当作模型正文返回，避免调用方把报错念给用户。
                 log.warn("AI 客户端错误 status={}, body={}", e.getStatusCode(), e.getResponseBodyAsString());
                 onFailure();
-                return null;
+                return ChatRound.failed();
             } catch (HttpServerErrorException | ResourceAccessException e) {
                 // 5xx 或网络异常/超时：可重试
                 lastErr = e;
@@ -730,7 +810,41 @@ public class AiClient {
         }
         log.error("AI 调用重试 {} 次后仍失败", attempts, lastErr);
         onFailure();
-        return null;
+        return ChatRound.failed();
+    }
+
+    /**
+     * 一次非流式请求的结局。
+     * <p>
+     * 不用裸 null 是为了把「换个服务商还有救」和「真的坏了」分开：
+     * 429（这家现在不给算）、熔断器打开（我们自己的闸门，不代表对方坏了）都属于前者，
+     * 换到快模型往往立刻就能回；鉴权/参数/余额这类换谁都是同一个错，不值得再打一次。
+     */
+    private static final class ChatRound {
+
+        private final boolean ok;
+        private final boolean degradable;
+        private final String reason;
+        private final String content;
+
+        private ChatRound(boolean ok, boolean degradable, String reason, String content) {
+            this.ok = ok;
+            this.degradable = degradable;
+            this.reason = reason;
+            this.content = content;
+        }
+
+        private static ChatRound ok(String content) {
+            return new ChatRound(true, false, null, content);
+        }
+
+        private static ChatRound degradable(String reason) {
+            return new ChatRound(false, true, reason, null);
+        }
+
+        private static ChatRound failed() {
+            return new ChatRound(false, false, null, null);
+        }
     }
 
     public String chat(List<AiMessage> messages) {
@@ -774,33 +888,111 @@ public class AiClient {
         String resolvedKey = resolveKey(userId);
         if (resolvedKey == null) return null;
         throttle();
-        if (!tryAcquire()) {
-            log.warn("AI 熔断器打开中，流式请求快速失败");
+        StreamRound first;
+        if (tryAcquire()) {
+            first = runStreamRound(messages, onDelta, chatBaseOf(resolvedKey, userId),
+                    chatModelOf(resolvedKey, userId, model), resolvedKey);
+        } else {
+            // 熔断器打开只说明「这家最近不行」，不代表快模型那家也不行；
+            // 而且它本来就是被 429 打开的——恰恰是降级最该发生的时候
+            log.warn("AI 熔断器打开中，流式请求改走快模型");
+            first = StreamRound.retryable("熔断器打开");
+        }
+        if (first.ok) {
+            return first.text;
+        }
+        if (!first.retryable) {
             return null;
         }
+        String fastKey = fastKeyOrNull();
+        String fast = fallbackModelFor(model, userId);
+        if (fast == null || fastKey == null) {
+            return null;
+        }
+        log.warn("流式降级到快模型: {} -> {}（原因: {}）", model, fast, first.reason);
+        StreamRound second = runStreamRound(messages, onDelta, fastBaseUrl.trim(), fast, fastKey);
+        return second.ok ? second.text : null;
+    }
+
+    /**
+     * 一次流式请求的结局。
+     * <p>
+     * retryable 专指「换一家还有救」：429 限流、或者上游一直不吐第一个字。
+     * 已经吐了一部分再断的，绝不能重试——那会让用户看到两段拼接的回复。
+     */
+    private static final class StreamRound {
+
+        private final boolean ok;
+        private final boolean retryable;
+        private final String text;
+        private final String reason;
+
+        private StreamRound(boolean ok, boolean retryable, String text, String reason) {
+            this.ok = ok;
+            this.retryable = retryable;
+            this.text = text;
+            this.reason = reason;
+        }
+
+        private static StreamRound ok(String text) {
+            return new StreamRound(true, false, text, null);
+        }
+
+        private static StreamRound retryable(String reason) {
+            return new StreamRound(false, true, null, reason);
+        }
+
+        private static StreamRound failed() {
+            return new StreamRound(false, false, null, null);
+        }
+    }
+
+    private StreamRound runStreamRound(List<AiMessage> messages, java.util.function.Consumer<String> onDelta,
+                                       String base, String effModel, String key) {
         JSONObject body = new JSONObject();
-        body.put("model", chatModelOf(resolvedKey, userId, model));
+        body.put("model", effModel);
         body.put("messages", JSON.parseArray(JSON.toJSONString(messages)));
         body.put("temperature", 0.8);
         body.put("stream", true);
 
         StringBuilder full = new StringBuilder();
+        AtomicBoolean firstSeen = new AtomicBoolean(false);
+        AtomicBoolean timedOut = new AtomicBoolean(false);
+        AtomicReference<java.util.stream.Stream<String>> opened = new AtomicReference<>();
+        ScheduledFuture<?> watchdog = null;
+        // 响应头预算：拿不到响应头就说明上游还在排队，这段也要计入首帧
+        long headerBudget = firstFrameTimeoutMs > 0
+                ? firstFrameTimeoutMs : Math.max(readTimeout * 2L, 60000L);
         try {
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(chatBaseOf(resolvedKey, userId) + "/chat/completions"))
+                    .uri(URI.create(base + "/chat/completions"))
                     .timeout(Duration.ofMillis(Math.max(readTimeout * 2L, 60000L)))
                     .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + resolvedKey)
+                    .header("Authorization", "Bearer " + key)
                     .POST(HttpRequest.BodyPublishers.ofString(body.toJSONString()))
                     .build();
-            HttpResponse<java.util.stream.Stream<String>> response = httpClient().send(
-                    request, HttpResponse.BodyHandlers.ofLines());
+            // 用 sendAsync + 自己掐表，而不是把 request timeout 调小：
+            // request timeout 管的是整条交换，调小会把「回复很长、慢慢流」的正常请求一起掐掉；
+            // 这里要限的只是「响应头什么时候回来」，future 完成即代表拿到响应头。
+            java.util.concurrent.CompletableFuture<HttpResponse<java.util.stream.Stream<String>>> pending =
+                    httpClient().sendAsync(request, HttpResponse.BodyHandlers.ofLines());
+            HttpResponse<java.util.stream.Stream<String>> response;
+            try {
+                response = pending.get(headerBudget, TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.TimeoutException te) {
+                pending.cancel(true);
+                log.warn("AI 流式首帧超时 {}ms（上游未响应），放弃本条流", firstFrameTimeoutMs);
+                onFailure();
+                return StreamRound.retryable("首帧超时");
+            }
             if (response.statusCode() != 200) {
                 log.warn("AI 流式响应异常 status={}", response.statusCode());
                 onFailure();
-                return null;
+                return response.statusCode() == 429 ? StreamRound.retryable("429") : StreamRound.failed();
             }
             try (java.util.stream.Stream<String> lines = response.body()) {
+                opened.set(lines);
+                watchdog = startFirstFrameWatchdog(firstSeen, timedOut, opened);
                 lines.forEach(line -> {
                     if (!line.startsWith("data:")) return;
                     String payload = line.substring(5).trim();
@@ -812,6 +1004,7 @@ public class AiClient {
                         JSONObject delta = choices.getJSONObject(0).getJSONObject("delta");
                         String piece = delta == null ? null : delta.getString("content");
                         if (piece == null || piece.isEmpty()) return;
+                        firstSeen.set(true);
                         full.append(piece);
                         if (onDelta != null) {
                             try {
@@ -827,19 +1020,113 @@ public class AiClient {
                         log.debug("忽略无法解析的流片段: {}", payload);
                     }
                 });
+            } finally {
+                if (watchdog != null) {
+                    watchdog.cancel(false);
+                }
             }
             onSuccess();
-            return full.toString();
+            return StreamRound.ok(full.toString());
         } catch (Exception e) {
+            if (watchdog != null) {
+                watchdog.cancel(false);
+            }
+            if (e instanceof java.net.http.HttpTimeoutException) {
+                // 连响应头都没等到（网关要等模型吐字才回头）：和「有头没字」一样处理
+                log.warn("AI 流式首帧超时 {}ms（上游未响应），放弃本条流", firstFrameTimeoutMs);
+                onFailure();
+                return StreamRound.retryable("首帧超时");
+            }
+            if (timedOut.get() && full.length() == 0) {
+                // 看门狗开的枪：上游这么久一个字都没吐，继续等就是把用户晾在那里
+                log.warn("AI 流式首帧超时 {}ms，放弃本条流", firstFrameTimeoutMs);
+                onFailure();
+                return StreamRound.retryable("首帧超时");
+            }
             if (full.length() > 0) {
-                // 已收到部分内容后中断：多半是客户端断开，不算 AI 故障，不计熔断
+                // 已收到部分内容后中断：多半是客户端断开，不算 AI 故障，不计熔断。
+                // 这种不能重试——重试会让用户看到两段拼接的回复。
                 log.warn("AI 流式传输中断（已收到 {} 字）: {}", full.length(), e.getMessage());
-                return null;
+                return StreamRound.failed();
             }
             log.warn("AI 流式调用失败: {}", e.getMessage());
             onFailure();
+            return StreamRound.failed();
+        }
+    }
+
+    /**
+     * 首帧看门狗：到点还没见到第一个增量，就把这条流关掉。
+     * <p>
+     * 只能靠关流让阻塞中的读抛异常——HTTP 流是阻塞读，光设标志位没用，
+     * 下一个字节迟迟不来时线程不会自己醒过来。
+     */
+    private ScheduledFuture<?> startFirstFrameWatchdog(AtomicBoolean firstSeen, AtomicBoolean timedOut,
+                                                       AtomicReference<java.util.stream.Stream<String>> opened) {
+        if (firstFrameTimeoutMs <= 0) {
             return null;
         }
+        return watchdogScheduler().schedule(() -> {
+            if (firstSeen.get()) {
+                return;
+            }
+            timedOut.set(true);
+            java.util.stream.Stream<String> lines = opened.get();
+            try {
+                if (lines != null) {
+                    lines.close();
+                }
+            } catch (Exception closeFailed) {
+                log.debug("首帧看门狗关流失败: {}", closeFailed.getMessage());
+            }
+        }, firstFrameTimeoutMs, TimeUnit.MILLISECONDS);
+    }
+
+    /** 看门狗用单线程守护调度器：只为定时关流，不承载任何业务 */
+    private volatile ScheduledExecutorService watchdogScheduler;
+
+    private ScheduledExecutorService watchdogScheduler() {
+        if (watchdogScheduler == null) {
+            synchronized (this) {
+                if (watchdogScheduler == null) {
+                    watchdogScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                        Thread t = new Thread(r, "ai-first-frame-watchdog");
+                        t.setDaemon(true);
+                        return t;
+                    });
+                }
+            }
+        }
+        return watchdogScheduler;
+    }
+
+    /** 快模型 Key：优先独立配置，未配置回落系统主 Key；都不可用返回 null */
+    private String fastKeyOrNull() {
+        if (isKeyValid(fastApiKey)) {
+            return fastApiKey.trim();
+        }
+        return isKeyValid(apiKey) ? apiKey.trim() : null;
+    }
+
+    /**
+     * 降级目标：能换过去返回快模型名，否则 null。
+     * <p>
+     * 三道否决：开关关掉、没配快模型路由（换过去还是同一个模型就没意义）、
+     * 本次用的是用户自己的 Key —— BYOK 的 Key 只属于他自己的服务商，
+     * 拿去请求我们配的快模型端点属于越权使用。
+     */
+    private String fallbackModelFor(String currentModel, String userId) {
+        if (!fastFallbackEnabled) {
+            return null;
+        }
+        if (fastBaseUrl == null || fastBaseUrl.trim().isEmpty()) {
+            return null;
+        }
+        if (fastModel == null || fastModel.trim().isEmpty() || fastModel.equals(currentModel)) {
+            return null;
+        }
+        String resolved = resolveKey(userId);
+        return currentKeySource(resolved, userId) == KeySource.SYSTEM ? fastModel : null;
     }
 
     /** java.net.http.HttpClient 懒加载：RestTemplate 不支持流式响应，这里专用 */
