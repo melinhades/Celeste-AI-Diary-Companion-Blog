@@ -218,4 +218,113 @@ class PromptBudgetTest {
         PromptBudget.Result r = PromptBudget.fit(in, 10_000);
         assertEquals(3, r.messages().size(), "不擅自删 null，但也不能因为 null 崩掉");
     }
+
+    // ================= 分层：摘要受保护 =================
+
+    /** 造一段对话：人设 + 摘要 + n 轮历史 + 当前消息 */
+    private static List<AiMessage> withSummary(int rounds) {
+        List<AiMessage> list = new ArrayList<>();
+        list.add(msg("system", "你是玛德琳。"));
+        list.add(msg("system", "以下是之前对话的摘要：\n她说她怕冷，别推荐朝北的房子。"));
+        for (int i = 0; i < rounds; i++) {
+            list.add(msg("user", "第" + i + "轮这段历史很长很长很长很长很长很长很长很长"));
+            list.add(msg("assistant", "第" + i + "轮这段历史很长很长很长很长很长很长很长很长"));
+        }
+        list.add(msg("user", "当前消息"));
+        return list;
+    }
+
+    /**
+     * 摘要必须活下来。
+     *
+     * <p>这是被实测抓出来的一个真 bug：摘要排在索引 1，而旧的实现从索引 0 之后开始丢，
+     * 于是摘要成了全场第一个被丢的东西——而它是压缩过的精华，信息密度比任何一条原始历史都高。
+     * 基准里这一条让关键事实保留率从 89.6% 掉到 20.8%。
+     */
+    @Test
+    void summary_isKeptWhenDeclaredProtected() {
+        List<AiMessage> in = withSummary(6);
+        PromptBudget.Result r = PromptBudget.fit(in, 200, 2);
+
+        assertTrue(r.trimmed(), "前置条件：这段对话必须真的被裁过");
+        assertEquals(in.get(1).getContent(), r.messages().get(1).getContent(),
+                "摘要被当成普通历史丢掉了——它比任何一条原文都值钱");
+    }
+
+    /** 不声明保护时，摘要仍然会被裁。两版行为必须能区分开，否则加这个参数等于没加 */
+    @Test
+    void summary_isNotSpecial_unlessDeclaredProtected() {
+        List<AiMessage> in = withSummary(6);
+        PromptBudget.Result r = PromptBudget.fit(in, 200, 1);
+
+        assertTrue(r.trimmed());
+        boolean summarySurvived = false;
+        for (AiMessage m : r.messages()) {
+            if (m.getContent() != null && m.getContent().contains("她说她怕冷")) {
+                summarySurvived = true;
+                break;
+            }
+        }
+        assertFalse(summarySurvived, "protectedPrefix=1 时摘要属于可裁范围，不该被特殊对待");
+    }
+
+    // ================= 按价值丢：长期事实优先 =================
+
+    private static List<AiMessage> factBuriedAtTheOldestRound() {
+        List<AiMessage> list = new ArrayList<>();
+        list.add(msg("system", "你是玛德琳。"));
+        list.add(msg("user", "我老家在晋城，我怕冷，别给我推荐朝北的房子"));
+        list.add(msg("assistant", "记下了"));
+        for (int i = 0; i < 5; i++) {
+            list.add(msg("user", "第" + i + "轮闲聊内容占位置占位置占位置占位置"));
+            list.add(msg("assistant", "第" + i + "轮闲聊内容占位置占位置占位置占位置"));
+        }
+        list.add(msg("user", "当前消息"));
+        return list;
+    }
+
+    /**
+     * 最旧的那一轮说了"我怕冷"，它必须比中间几轮闲聊活得久。
+     *
+     * <p>这条是"按位置丢"和"按价值丢"的分界线。旧的实现会把它第一个删掉，
+     * 然后模型在下一轮推荐一个朝北的房子——用户会觉得"她根本没在听我说话"。
+     */
+    @Test
+    void longTermFact_survivesEvenThoughItIsTheOldest() {
+        List<AiMessage> in = factBuriedAtTheOldestRound();
+        PromptBudget.Result r = PromptBudget.fit(in, 110, 1);
+
+        assertTrue(r.trimmed(), "前置条件：必须真的裁过，否则这条测试什么都没测");
+        boolean factSurvived = false;
+        for (AiMessage m : r.messages()) {
+            if (m.getContent() != null && m.getContent().contains("我怕冷")) {
+                factSurvived = true;
+                break;
+            }
+        }
+        assertTrue(factSurvived, "含长期事实的最旧一轮被当成闲聊丢了");
+    }
+
+    /** 留哪块不能打乱顺序：模型看到的对话必须还是时间正序 */
+    @Test
+    void keptBlocks_stayInChronologicalOrder() {
+        List<AiMessage> in = factBuriedAtTheOldestRound();
+        PromptBudget.Result r = PromptBudget.fit(in, 110, 1);
+
+        // 逐条检查：保留下来的消息在原始列表里的下标必须严格递增
+        int prev = -1;
+        int matched = 0;
+        for (AiMessage m : r.messages()) {
+            String c = m.getContent();
+            for (int i = 0; i < in.size(); i++) {
+                if (in.get(i).getContent().equals(c)) {
+                    assertTrue(i > prev, "保留下来的消息顺序被打乱了：" + c);
+                    prev = i;
+                    matched++;
+                    break;
+                }
+            }
+        }
+        assertTrue(matched >= 3, "至少要认出人设、若干历史、当前消息，实际 " + matched);
+    }
 }

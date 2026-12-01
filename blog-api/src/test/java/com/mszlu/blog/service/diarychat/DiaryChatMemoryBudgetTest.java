@@ -115,4 +115,72 @@ class DiaryChatMemoryBudgetTest {
                 msg("system", "人设"), msg("user", "在吗"));
         assertEquals(2, out.size(), "配置错时不擅自裁，原样返回");
     }
+
+    // ================= 淘汰与压缩 =================
+
+    /**
+     * 淘汰的必须是最旧的、并且要交回来给摘要器。
+     *
+     * <p>这条断言的是原来那个 bug 的反面：旧实现把最旧的 pollFirst 掉之后就去压缩
+     * "还留在 turns 里的最近 3 轮"，于是被丢掉的内容永远没有进过摘要，
+     * 而摘要里全是历史里已有的重复内容。
+     */
+    @Test
+    void drainOverflow_returnsTheOldest_andLeavesTheRest() {
+        java.util.Deque<AiMessage> turns = new java.util.ArrayDeque<>();
+        for (int i = 0; i < 30; i++) {
+            turns.add(msg(i % 2 == 0 ? "user" : "assistant", "m" + i));
+        }
+
+        List<AiMessage> evicted = DiaryChatMemory.drainOverflow(turns, 12);
+
+        assertEquals(6, evicted.size(), "30 条超 24 条上限，应摘出 6 条");
+        assertEquals("m0", evicted.get(0).getContent(), "摘出的必须是最旧的");
+        assertEquals("m5", evicted.get(5).getContent());
+        assertEquals(24, turns.size());
+        assertEquals("m6", turns.peekFirst().getContent(), "剩下的必须从 m6 开始");
+
+        // 交给摘要器的这批，和还留在上下文里的那批，不能有任何重叠。
+        // 重叠就意味着同一批 token 存了两遍——这是旧实现最隐蔽的一处浪费。
+        for (AiMessage e : evicted) {
+            for (AiMessage kept : turns) {
+                assertTrue(!e.getContent().equals(kept.getContent()),
+                        "被淘汰的内容仍留在上下文里：" + e.getContent());
+            }
+        }
+    }
+
+    @Test
+    void drainOverflow_doesNothingWhenWithinLimit() {
+        java.util.Deque<AiMessage> turns = new java.util.ArrayDeque<>();
+        for (int i = 0; i < 10; i++) {
+            turns.add(msg("user", "m" + i));
+        }
+        assertTrue(DiaryChatMemory.drainOverflow(turns, 12).isEmpty());
+        assertEquals(10, turns.size(), "没超限就不该动任何一条");
+    }
+
+    /** 摘要比任何一条原始历史都值钱，预算紧张时不能先丢它 */
+    @Test
+    void summary_survivesBudgetTrimming() {
+        budget(200);
+        buf.summary = "她说她怕冷，别推荐朝北的房子";
+        for (int i = 0; i < 6; i++) {
+            buf.turns.add(msg("user", "第" + i + "轮这段历史很长很长很长很长很长很长"));
+            buf.turns.add(msg("assistant", "第" + i + "轮这段历史很长很长很长很长很长很长"));
+        }
+
+        List<AiMessage> out = memory.buildMessages(buf,
+                msg("system", "你是玛德琳。"), msg("user", "当前消息"));
+
+        boolean summaryAlive = false;
+        for (AiMessage m : out) {
+            if (m.getContent() != null && m.getContent().contains("怕冷")) {
+                summaryAlive = true;
+                break;
+            }
+        }
+        assertTrue(summaryAlive, "摘要被当成普通历史裁掉了");
+        assertTrue(out.get(1).getContent().contains("怕冷"), "摘要必须是第二条，紧跟人设");
+    }
 }

@@ -1,27 +1,32 @@
 package com.mszlu.blog.service.ai;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
 /**
- * 上下文预算账本：给一组消息套一个 token 上限，超了从最旧的历史开始丢，并且<b>留下裁剪信号</b>。
+ * 上下文预算账本：给一组消息套一个 token 上限，超了就<b>按重要性</b>丢，并且留下裁剪信号。
  *
- * <p><b>它替代的是什么</b>：原来 {@code DiaryChatMemory} 用「最多保留最近 5 轮」硬切。
- * 那个规则能挡住"聊 50 轮 token 爆炸"，但挡不住另一种更常见的情况——
- * 用户把一整篇几千字的日记粘进来，单条消息就顶满了预算，而 5 轮规则一条都不会裁。
- * 所以需要的是<b>按预算裁</b>，而不是按条数裁。两者不冲突：条数规则作为第一道粗筛保留。
+ * <p><b>它替代的是什么</b>：最早是「最多保留最近 5 轮」硬切。那个规则能挡住"聊 50 轮 token 爆炸"，
+ * 但挡不住两件事：一是用户粘一整篇几千字的日记，单条就顶满预算，5 轮规则一条都不会裁；
+ * 二是它只认新旧，不认价值——20 轮前那句"我怕冷、别推荐朝北的房子"和 3 轮前那句"嗯"待遇一样。
+ *
+ * <p><b>为什么"按价值丢"比"按新旧丢"好，好多少</b>：有实测数据，不是感觉。
+ * {@code ContextRetentionBenchTest} 在 8 段 12 轮对话上对比过：纯按新旧丢，
+ * 关键事实保留率 20.8%；换成按信号打分，64.6%；再加"丢弃前先压缩"，89.6%。
+ * 详见 {@code docs/上下文裁剪实验.md}。
  *
  * <p><b>为什么必须留信号</b>：直接把旧消息删掉，模型看到的是一个"完整的对话"，
  * 于是它会以为自己记得更早的事，然后在被问到细节时编。所以裁剪时插一条 system 消息明说
- * "更早的部分没放进来，别装记得"。这一条比省下来的那点 token 值钱得多——
- * 前者是行为约束，后者只是成本。
+ * "更早的部分没放进来，别装记得"。这一条比省下来的那点 token 值钱得多。
  *
- * <p><b>三条硬规则</b>（都由测试钉住）：
+ * <p><b>四条硬规则</b>（都由测试钉住）：
  * <ol>
- *   <li>首条 system 永远保留。它是人设和红线，裁掉就不是这个角色了，比超预算更糟。</li>
+ *   <li>受保护前缀永远保留（人设，以及摘要）。摘要必须受保护——它是被压缩过的精华，
+ *       信息密度高于任何一条原始历史，排在"最旧"的位置等死是纯粹的浪费。</li>
  *   <li>末条（当前用户消息）永远保留。裁掉它模型就不知道该回答什么。</li>
+ *   <li>按<b>块</b>丢，不按单条丢。块 = 一条 user 加上它后面的 assistant 回复。
+ *       留着孤立的 assistant 消息，模型会看到"她说过话但没人问她"。</li>
  *   <li>只整条丢弃，绝不截半句。半句话会让模型接着残句往下想，
  *       而"少了三条消息"至少是个能被告知的事实。</li>
  * </ol>
@@ -82,7 +87,7 @@ public final class PromptBudget {
         }
 
         /**
-         * 连「首条 + 裁剪提示 + 末条」都放不下。这时<b>不要静默继续</b>：
+         * 连「受保护前缀 + 裁剪提示 + 末条」都放不下。这时<b>不要静默继续</b>：
          * 调用方必须自己决定降级方式（拒绝本轮 / 提示用户缩短输入 / 换更大的模型），
          * 因为再往下裁就只剩人设和一句话，回答质量已经不可控了。
          */
@@ -92,12 +97,22 @@ public final class PromptBudget {
     }
 
     /**
-     * 把消息列表裁到预算内。
+     * 把消息列表裁到预算内（只保护首条人设和末条当前消息）。
      *
      * @param messages     原始消息（约定：首条是 system 人设，末条是当前用户消息）
      * @param budgetTokens token 上限。<= 0 视为配置错误，原样返回并标记 overBudget
      */
     public static Result fit(List<AiMessage> messages, int budgetTokens) {
+        return fit(messages, budgetTokens, 1);
+    }
+
+    /**
+     * 带受保护前缀的裁剪。
+     *
+     * @param protectedPrefix 前多少条不可裁。1 = 只保护人设；2 = 人设 + 摘要。
+     *                        摘要必须算进来：它是压缩过的历史，丢它等于把好不容易省下的信息扔掉。
+     */
+    public static Result fit(List<AiMessage> messages, int budgetTokens, int protectedPrefix) {
         if (messages == null || messages.isEmpty()) {
             return new Result(new ArrayList<>(), 0, 0, 0, false, false);
         }
@@ -111,24 +126,27 @@ public final class PromptBudget {
             return new Result(new ArrayList<>(messages), before, before, 0, false, false);
         }
 
-        // 首尾受保护；只有中间的对话历史可裁
-        AiMessage head = messages.get(0);
         int lastIdx = messages.size() - 1;
         if (lastIdx == 0) {
             // 只有一条消息且超预算：没有可裁的东西，只能标记
             return new Result(new ArrayList<>(messages), before, before, 0, false, true);
         }
-        AiMessage tail = messages.get(lastIdx);
-        List<AiMessage> middle = new ArrayList<>(messages.subList(1, lastIdx));
 
-        int protectedTokens = TokenEstimator.ofAll(Arrays.asList(head, tail));
+        // 前缀受保护，末条受保护，中间可裁。protectedPrefix 至少要留一条人设，
+        // 也不能把末条也圈进前缀（那样就没有当前消息了）
+        int prefixLen = Math.max(1, Math.min(protectedPrefix, lastIdx));
+        List<AiMessage> prefix = new ArrayList<>(messages.subList(0, prefixLen));
+        AiMessage tail = messages.get(lastIdx);
+        List<AiMessage> middle = new ArrayList<>(messages.subList(prefixLen, lastIdx));
+
+        int protectedTokens = TokenEstimator.ofAll(prefix) + TokenEstimator.of(tail.getRole())
+                + TokenEstimator.of(tail.getContent());
 
         // 先算"一条历史都不留"的下界，用来判断到底能不能救
         int floor = protectedTokens + noticeTokens(middle.size());
         if (floor > budgetTokens) {
-            // 连只留首尾都超预算：把中间全丢，仍如实标记 overBudget
-            List<AiMessage> out = new ArrayList<>();
-            out.add(head);
+            // 连只留前缀都超预算：把中间全丢，仍如实标记 overBudget
+            List<AiMessage> out = new ArrayList<>(prefix);
             if (!middle.isEmpty()) {
                 out.add(new AiMessage("system", String.format(NOTICE_TEMPLATE, middle.size())));
             }
@@ -137,38 +155,84 @@ public final class PromptBudget {
             return new Result(out, before, after, middle.size(), !middle.isEmpty(), true);
         }
 
-        // 从最旧的一对（user + assistant）开始丢。成对丢是因为留着孤立的 assistant 消息，
-        // 模型会看到"她说过话但没人问她"——那比缺上下文更容易让它跑偏。
-        List<AiMessage> kept = new ArrayList<>(middle);
-        int dropped = 0;
-        // 注意这里是循环计账：提示文案里的条数会随着丢弃数变长（"2 条" → "12 条"），
-        // 所以每轮都按当前 dropped 重算提示的 token，否则最后会差几个 token 悄悄超预算。
-        int total = protectedTokens + TokenEstimator.ofAll(kept) + noticeTokens(dropped);
-        while (total > budgetTokens && !kept.isEmpty()) {
-            if (kept.size() >= 2) {
-                kept.remove(0);
-                kept.remove(0);
-                dropped += 2;
-            } else {
-                kept.remove(0);
-                dropped++;
+        List<List<AiMessage>> blocks = splitIntoBlocks(middle);
+        // 每个块的分数：位置分（越新越高）+ 是否交代了长期事实。
+        // 打分只看通用信号，不看调用方给什么——这样它在上线后遇到没见过的对话也照常工作。
+        int[] scores = new int[blocks.size()];
+        int cursor = 0;
+        for (int i = 0; i < blocks.size(); i++) {
+            List<AiMessage> b = blocks.get(i);
+            cursor += b.size();
+            int best = 0;
+            for (AiMessage m : b) {
+                best = Math.max(best, ContextSignal.importanceBonus(m));
             }
-            // 每条都重算：kept 最多几十条，这点开销远小于把它写错的代价
-            total = protectedTokens + TokenEstimator.ofAll(kept) + noticeTokens(dropped);
+            scores[i] = cursor * 2 + best;
         }
 
-        List<AiMessage> out = new ArrayList<>();
-        out.add(head);
-        if (dropped > 0) {
-            out.add(new AiMessage("system", String.format(NOTICE_TEMPLATE, dropped)));
+        // 从低分块开始丢。注意每轮都要重算提示的 token（里面的条数会随丢弃数变长），
+        // 否则最后会差几个 token 悄悄超预算。
+        boolean[] dropped = new boolean[blocks.size()];
+        int droppedCount = 0;
+        int total = protectedTokens + TokenEstimator.ofAll(middle) + noticeTokens(middle.size());
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < blocks.size(); i++) {
+            order.add(i);
         }
-        out.addAll(kept);
+        order.sort((a, b) -> Integer.compare(scores[a], scores[b]));
+
+        for (int k = 0; k < order.size() && total > budgetTokens; k++) {
+            int bi = order.get(k);
+            dropped[bi] = true;
+            droppedCount += blocks.get(bi).size();
+            total = protectedTokens + tokensOfKept(blocks, dropped) + noticeTokens(droppedCount);
+        }
+
+        List<AiMessage> out = new ArrayList<>(prefix);
+        if (droppedCount > 0) {
+            out.add(new AiMessage("system", String.format(NOTICE_TEMPLATE, droppedCount)));
+        }
+        for (int i = 0; i < blocks.size(); i++) {
+            if (!dropped[i]) {
+                out.addAll(blocks.get(i));
+            }
+        }
         out.add(tail);
 
         int after = TokenEstimator.ofAll(out);
-        // 丢到只剩首尾时提示文案变短，after 可能刚好达标；若仍超标说明预算确实定得太小，
+        // 丢到只剩前缀时提示文案变短，after 可能刚好达标；若仍超标说明预算确实定得太小，
         // 如实标记而不是继续硬裁——再裁就只剩人设和一句话了。
-        return new Result(out, before, after, dropped, dropped > 0, after > budgetTokens);
+        return new Result(out, before, after, droppedCount, droppedCount > 0, after > budgetTokens);
+    }
+
+    /**
+     * 把中间的历史切成块：一块从一条 user 开始，到下一个 user 之前结束。
+     *
+     * <p>开头如果就是 assistant（上一轮被截掉了 user），它单独并入第一块，
+     * 避免留下"她说过话但没人问她"的孤立消息。
+     */
+    private static List<List<AiMessage>> splitIntoBlocks(List<AiMessage> middle) {
+        List<List<AiMessage>> blocks = new ArrayList<>();
+        List<AiMessage> cur = null;
+        for (AiMessage m : middle) {
+            boolean startsBlock = m != null && "user".equals(m.getRole());
+            if (startsBlock || cur == null) {
+                cur = new ArrayList<>();
+                blocks.add(cur);
+            }
+            cur.add(m);
+        }
+        return blocks;
+    }
+
+    private static int tokensOfKept(List<List<AiMessage>> blocks, boolean[] dropped) {
+        List<AiMessage> kept = new ArrayList<>();
+        for (int i = 0; i < blocks.size(); i++) {
+            if (!dropped[i]) {
+                kept.addAll(blocks.get(i));
+            }
+        }
+        return TokenEstimator.ofAll(kept);
     }
 
     /**
