@@ -38,6 +38,12 @@ public class ChatServiceImpl implements ChatService {
     /** 短期记忆：带入最近几轮对话 */
     private static final int HISTORY_ROUNDS = 10;
 
+    /** 降级轮只带最近这几轮：小模型的上下文预算要留给短人设，塞满十轮它更容易跑偏 */
+    private static final int COMPACT_HISTORY_ROUNDS = 3;
+
+    /** 降级告知文案：不暴露模型名，只说"这次不太一样"，用户才知道不是人设崩了 */
+    private static final String DEGRADED_NOTICE = "这次线路有点挤，我换了个办法答，可能没平时那么像她";
+
     @Autowired
     private ChatMessageMapper chatMessageMapper;
     @Autowired
@@ -99,13 +105,27 @@ public class ChatServiceImpl implements ChatService {
             messages.add(new AiMessage("system", PromptBuilder.emotionBlock(emotionNote)));
         }
 
-        for (ChatMessage history : recentHistory(userId)) {
-            messages.add(new AiMessage(history.getRole(), history.getContent()));
+        List<ChatMessage> history = recentHistory(userId);
+        for (ChatMessage h : history) {
+            messages.add(new AiMessage(h.getRole(), h.getContent()));
         }
         messages.add(new AiMessage("user", content));
 
+        // 降级轮的替身消息：短人设 + 最近几轮。
+        // 主模型被限流时下游是 7B/8B，几千字完整人设它撑不住——只会抓住「焦虑」
+        // 「第三人称自称」这些字面规则，输出固定的「她有点紧张」并且情绪一律「不安」。
+        // 短版人设把这两条换成了反向约束，实测同样输入能正常回「嗨！最近还好吗？」+「默认」。
+        List<AiMessage> compact = new ArrayList<>();
+        compact.add(new AiMessage("system", PromptBuilder.chatSystemCompact(persona, memories)));
+        int from = Math.max(0, history.size() - COMPACT_HISTORY_ROUNDS * 2);
+        for (ChatMessage h : history.subList(from, history.size())) {
+            compact.add(new AiMessage(h.getRole(), h.getContent()));
+        }
+        compact.add(new AiMessage("user", content));
+
         // 3. 调 AI（JSON 模式：回复 + 情绪一起给）
-        String raw = aiClient.chat(messages, true);
+        AiClient.AiReply aiReply = aiClient.chatDetailed(messages, compact, true, aiClient.getModel(), userId, 0);
+        String raw = aiReply.content;
         if (raw == null) {
             releaseIdem(idemKey);
             return Result.fail(500, "它这会儿不想说话（AI 调用失败），稍后再试");
@@ -130,8 +150,10 @@ public class ChatServiceImpl implements ChatService {
         }
 
         // 兜底：如果 reply 为空或仍是 JSON 垃圾，重试一次（非 JSON 模式）
+        // 用 compact 而不是完整 messages：走到这一步说明模型已经没吐出可用 JSON，
+        // 再喂一遍几千字人设大概率还是同样的结果，短人设反而更容易拿到一句人话。
         if (reply.isEmpty() || reply.startsWith("{")) {
-            String fallback = aiClient.chat(messages, false);
+            String fallback = aiClient.chat(compact, false, aiClient.getModel(), userId, 0);
             if (fallback != null && !fallback.isBlank()) {
                 reply = fallback.trim();
                 emotion = "默认";
@@ -157,6 +179,12 @@ public class ChatServiceImpl implements ChatService {
         vo.setFeather(feather);
         vo.setPersonaName(persona.getName());
         vo.setCreateDate(now);
+        // 降级可见：静默降级最坑——用户会以为"她今天就是这样"，而不是"今天没连上她"
+        if (aiReply.degraded) {
+            log.warn("本轮回复由降级模型产生 userId={}, model={}, reason={}",
+                    userId, aiReply.model, aiReply.reason);
+            vo.setNotice(DEGRADED_NOTICE);
+        }
         return Result.success(vo);
     }
 

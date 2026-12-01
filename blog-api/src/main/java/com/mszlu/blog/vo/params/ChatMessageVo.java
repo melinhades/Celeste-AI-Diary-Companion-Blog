@@ -21,5 +21,11 @@ public class ChatMessageVo {
     /** AI 是否主动发起了金羽毛呼吸邀请（true 时前端在说完 reply 后淡入羽毛游戏） */
     private Boolean feather;
 
+    /**
+     * 本轮提示：非空时前端在气泡下补一行小字（例如「这次换了个办法答」）。
+     * 只用于本次响应，不进聊天历史。
+     */
+    private String notice;
+
     private Long createDate;
 }

@@ -941,6 +941,7 @@
             addMadelineMessage(raw, emotion, true);
             pushChatLog('assistant', display, emotion);
             handedOff = true;
+            if (res.data.notice) showAgentNotice(res.data.notice);
             // AI 主动发起金羽毛：不 await、不入说话队列——工具类会把建议台词排在
             // 当前回复之后（说完才淡入游戏），对正在进行的对话零打断
             if (res.data.feather && window.featherTrigger) {
@@ -987,6 +988,8 @@
             const emotion = res.data.emotion || '默认';
             addMadelineMessage(raw, emotion);
             pushChatLog('assistant', display, emotion);
+            // 降级告知：这轮是备用模型答的，不说明白用户会以为她人设坏了
+            if (res.data.notice) showAgentNotice(res.data.notice);
             // AI 主动发起金羽毛：排队等当前回复说完，对正在进行的对话零打断
             if (res.data.feather && window.featherTrigger) {
                 window.featherTrigger.requestFromAI(res.data.emotion || '不安');

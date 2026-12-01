@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -207,6 +208,135 @@ class AiClientFastFallbackTest {
         assertEquals("慢但是完整", text);
         assertTrue(cost >= 550, "流必须跨过 300ms 首帧预算继续跑完，实际 " + cost + "ms");
         assertEquals(0, fastCalls.get(), "首帧正常到达就不该降级");
+    }
+
+    @Test
+    @DisplayName("非流式读超时：模型名下线时上游会一直挂到超时，这时必须换家，不能直接判死")
+    void chat_onReadTimeout_fallsBackToFastModel() {
+        // 真实场景：配置里写了个已下线的模型名（如 glm-4.7-flash），上游既不报错也不回包，
+        // 客户端只能干等到读超时。以前这里返回 failed（不可降级），降级通道等于摆设。
+        ReflectionTestUtils.setField(client, "readTimeout", 600);
+        client.init();
+        useSlowMainHandler(exchange -> awaitRelease());
+
+        long start = System.currentTimeMillis();
+        String reply = client.chat(Collections.singletonList(new AiMessage("user", "在吗")), false, "main-model");
+        long cost = System.currentTimeMillis() - start;
+
+        assertEquals("来自快模型", reply, "超时之后必须由快模型接住");
+        assertEquals(1, fastCalls.get());
+        assertTrue(cost < 4000, "不该等到读超时翻倍才放弃，实际 " + cost + "ms");
+    }
+
+    @Test
+    @DisplayName("非流式 5xx：对方自己炸了，一样换家重试")
+    void chat_on5xx_fallsBackToFastModel() {
+        replaceContext("/main/chat/completions", exchange -> {
+            mainCalls.incrementAndGet();
+            reply(exchange, 500, "{\"error\":\"boom\"}");
+        });
+
+        String reply = client.chat(Collections.singletonList(new AiMessage("user", "在吗")), false, "main-model");
+
+        assertEquals("来自快模型", reply);
+        assertEquals(1, fastCalls.get());
+    }
+
+    @Test
+    @DisplayName("降级链按顺序试：主 429 -> 第一候选也 429 -> 第二个候选接住")
+    void chat_fallbackChain_triesInOrder() {
+        ReflectionTestUtils.setField(client, "fallbackModelsConfig", "chain-a,chain-b");
+        replaceContext("/fast/chat/completions", exchange -> {
+            fastCalls.incrementAndGet();
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            // 第一个候选同样挤爆，第二个才有空
+            if (body.contains("chain-b")) {
+                reply(exchange, 200, "{\"choices\":[{\"message\":{\"content\":\"B接住\"}}]}");
+            } else {
+                reply(exchange, 429, "{\"error\":\"busy\"}");
+            }
+        });
+
+        String reply = client.chat(Collections.singletonList(new AiMessage("user", "在吗")), false, "main-model");
+
+        assertEquals("B接住", reply);
+        assertEquals(2, fastCalls.get(), "两个候选都要被试过，且只试一次");
+    }
+
+    @Test
+    @DisplayName("降级链全挂就老实返回 null，不能编一段假回复")
+    void chat_fallbackChain_allFail_returnsNull() {
+        ReflectionTestUtils.setField(client, "fallbackModelsConfig", "chain-a,chain-b");
+        replaceContext("/fast/chat/completions", exchange -> {
+            fastCalls.incrementAndGet();
+            reply(exchange, 429, "{\"error\":\"busy\"}");
+        });
+
+        assertEquals(null, client.chat(Collections.singletonList(new AiMessage("user", "在吗")), false, "main-model"));
+        assertEquals(2, fastCalls.get());
+    }
+
+    @Test
+    @DisplayName("关思考只对 Qwen3 生效：GLM 的请求体里绝不能出现 enable_thinking")
+    void disableThinking_appliesOnlyToMatchingModel() {
+        ReflectionTestUtils.setField(client, "disableThinking", true);
+        ReflectionTestUtils.setField(client, "disableThinkingModels", "Qwen3");
+        ReflectionTestUtils.setField(client, "fallbackModelsConfig", "Qwen/Qwen3-8B");
+        List<String> mainBodies = new ArrayList<>();
+        List<String> fastBodies = new ArrayList<>();
+        replaceContext("/main/chat/completions", exchange -> {
+            mainBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            reply(exchange, 429, "{\"error\":{\"code\":\"1305\",\"message\":\"访问量过大\"}}");
+        });
+        replaceContext("/fast/chat/completions", exchange -> {
+            fastBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            reply(exchange, 200, "{\"choices\":[{\"message\":{\"content\":\"qwen3 接住\"}}]}");
+        });
+
+        String reply = client.chat(Collections.singletonList(new AiMessage("user", "在吗")), false, "glm-4.7-flash");
+
+        assertEquals("qwen3 接住", reply);
+        assertTrue(mainBodies.get(0).indexOf("enable_thinking") < 0,
+                "GLM 走 thinking:{type:disabled}，多塞这个字段可能直接 400");
+        assertTrue(fastBodies.get(0).indexOf("enable_thinking") >= 0,
+                "Qwen3 不关思考会把 max_tokens 烧在 reasoning 上");
+    }
+
+    @Test
+    @DisplayName("降级轮换短人设，并且把「这条是备胎答的」告诉调用方")
+    void chatDetailed_onFallback_usesCompactMessagesAndFlagsDegraded() {
+        List<String> fastBodies = new ArrayList<>();
+        replaceContext("/fast/chat/completions", exchange -> {
+            fastCalls.incrementAndGet();
+            fastBodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            reply(exchange, 200, "{\"choices\":[{\"message\":{\"content\":\"备胎答的\"}}]}");
+        });
+        List<AiMessage> full = List.of(new AiMessage("system", "FULL-PERSONA"), new AiMessage("user", "你好"));
+        List<AiMessage> compact = List.of(new AiMessage("system", "COMPACT-PERSONA"), new AiMessage("user", "你好"));
+
+        AiClient.AiReply reply = client.chatDetailed(full, compact, false, "main-model", null, 0);
+
+        assertEquals("备胎答的", reply.content);
+        assertTrue(reply.degraded, "降级必须能被上层拿到，否则用户以为是人设崩了");
+        assertEquals("fast-model", reply.model, "要能说出这条到底是谁答的");
+        assertTrue(fastBodies.get(0).contains("COMPACT-PERSONA"), "降级轮必须换成短人设");
+        assertFalse(fastBodies.get(0).contains("FULL-PERSONA"), "完整人设不能继续喂给小模型");
+    }
+
+    @Test
+    @DisplayName("主模型正常时不算降级，也不会白打一次快模型端点")
+    void chatDetailed_onSuccess_notDegraded() {
+        replaceContext("/main/chat/completions", exchange -> {
+            mainCalls.incrementAndGet();
+            reply(exchange, 200, "{\"choices\":[{\"message\":{\"content\":\"主模型答的\"}}]}");
+        });
+
+        AiClient.AiReply reply = client.chatDetailed(
+                List.of(new AiMessage("user", "你好")), null, false, "main-model", null, 0);
+
+        assertEquals("主模型答的", reply.content);
+        assertFalse(reply.degraded, "正常回复不该带降级标记");
+        assertEquals(0, fastCalls.get());
     }
 
     private void useSlowMainHandler(com.sun.net.httpserver.HttpHandler handler) {

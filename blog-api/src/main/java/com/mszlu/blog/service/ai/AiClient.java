@@ -26,6 +26,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -173,6 +175,31 @@ public class AiClient {
      */
     @Value("${ai.fallback.fast-on-429:true}")
     private boolean fastFallbackEnabled;
+
+    /**
+     * 关掉推理模型的思考过程（Qwen3 / 星辰 这类默认先写 reasoning_content 的模型）。
+     * 思考会消耗 max_tokens，而圆桌发言这类场景 max_tokens 只有几十，
+     * 一旦被思考吃光，content 就是空的。默认关（false）不影响非推理模型。
+     */
+    @Value("${ai.disable-thinking:false}")
+    private boolean disableThinking;
+
+    /**
+     * 需要关思考的模型关键字（逗号分隔，子串匹配），默认 Qwen3。
+     * <p>
+     * 不能对所有模型统统加 enable_thinking：降级链跨服务商时，GLM 不认这个字段，
+     * 而 Qwen3 不关就会把 max_tokens 全烧在 reasoning_content 上、正文回来是空的。
+     */
+    @Value("${ai.disable-thinking-models:Qwen3}")
+    private String disableThinkingModels;
+
+    /**
+     * 降级链：主模型失败后按顺序尝试的模型，逗号分隔，全部走 fast 端点（同一家服务商）。
+     * 例：Qwen/Qwen3.8-27B,Qwen/Qwen2.5-7B-Instruct
+     * 留空则回落成单个 ai.fast-model，保持旧行为。
+     */
+    @Value("${ai.fallback-models:}")
+    private String fallbackModelsConfig;
 
     private final AtomicLong lastRequestAt = new AtomicLong(0);
 
@@ -645,43 +672,156 @@ public class AiClient {
      * 一旦放开就是单条几百字，既拖慢节奏也浪费配额。
      */
     public String chat(List<AiMessage> messages, boolean jsonMode, String model, String userId, int maxTokens) {
+        return chatDetailed(messages, null, jsonMode, model, userId, maxTokens).content;
+    }
+
+    /**
+     * 一次带降级信息的对话。
+     *
+     * <p>为什么要多一个返回值：主模型被限流时 AiClient 会自动换下游模型，但换完之后
+     * 调用方一无所知——用户只看到「她突然变得干瘪、答非所问」，还以为人设坏了。
+     * 降级必须能被上层拿到，才能告诉用户「这次答得不全」。
+     *
+     * @param degradeMessages 降级轮替换用的消息（短人设）。小模型撑不住几千字的完整人设，
+     *                        拿同一份 prompt 硬问只会得到复读和模板句；传 null 表示降级轮沿用原消息
+     */
+    public AiReply chatDetailed(List<AiMessage> messages, List<AiMessage> degradeMessages, boolean jsonMode,
+                                String model, String userId, int maxTokens) {
         long startedAt = System.currentTimeMillis();
-        String output = null;
+        AiReply reply = null;
         Throwable error = null;
         // usage 由 executeChat 解析上游响应后回填；拿不到就是 null（未知 ≠ 零消耗）
         PromptEvalRecorder.Usage usage = new PromptEvalRecorder.Usage();
         try {
-            output = executeChat(messages, jsonMode, model, userId, maxTokens, usage);
-            return output;
+            reply = executeChat(messages, degradeMessages, jsonMode, model, userId, maxTokens, usage);
+            return reply;
         } catch (RuntimeException e) {
             error = e;
             throw e;
         } finally {
+            String usedModel = reply != null && reply.model != null ? reply.model : model;
+            String output = reply == null ? null : reply.content;
             if (aiTraceRecorder != null) {
-                aiTraceRecorder.llm(messages, output, model, startedAt, error,
+                aiTraceRecorder.llm(messages, output, usedModel, startedAt, error,
                         usage.promptTokens(), usage.completionTokens());
             }
             if (promptEvalRecorder != null) {
-                promptEvalRecorder.llm(messages, model, jsonMode, false, maxTokens,
+                promptEvalRecorder.llm(messages, usedModel, jsonMode, false, maxTokens,
                         System.currentTimeMillis() - startedAt, usage, output, error, circuitState());
             }
         }
     }
 
-    private String executeChat(List<AiMessage> messages, boolean jsonMode, String model, String userId,
-                               int maxTokens, PromptEvalRecorder.Usage usage) {
-        ChatRound first = runChatRound(messages, jsonMode, model, userId, maxTokens, usage, false);
-        if (!first.ok && first.degradable) {
-            String fast = fallbackModelFor(model, userId);
-            if (fast != null) {
-                log.warn("主模型不可用（{}），降级到快模型重试: {} -> {}", first.reason, model, fast);
-                ChatRound second = runChatRound(messages, jsonMode, fast, userId, maxTokens, usage, true);
-                if (second.ok) {
-                    return second.content;
-                }
+    private AiReply executeChat(List<AiMessage> messages, List<AiMessage> degradeMessages, boolean jsonMode,
+                                String model, String userId, int maxTokens,
+                                PromptEvalRecorder.Usage usage) {
+        ChatRound first = runChatRound(messages, jsonMode, model, userId, maxTokens, usage, false, false);
+        if (first.ok) {
+            return AiReply.of(first.content, model);
+        }
+        if (!first.degradable) {
+            return AiReply.failed();   // 鉴权/参数这类错，换谁都是同一个错
+        }
+        // 降级轮换短人设：小模型拿完整人设只会复读模板句（见 PromptBuilder.chatSystemCompact）
+        List<AiMessage> degradeMsgs = degradeMessages != null ? degradeMessages : messages;
+        // 按链依次试：免费模型挤爆是常态，一个备胎不够
+        for (String candidate : fallbackChainFor(model, userId)) {
+            log.warn("主模型不可用（{}），降级尝试: {} -> {}", first.reason, model, candidate);
+            ChatRound next = runChatRound(degradeMsgs, jsonMode, candidate, userId, maxTokens, usage, true, true);
+            if (next.ok) {
+                return AiReply.degraded(next.content, candidate, first.reason);
             }
         }
-        return first.ok ? first.content : null;
+        return AiReply.failed();
+    }
+
+    /**
+     * 一次对话的结果：正文 + 它到底是谁答的。
+     * 调用方只需要 content；degraded 用来决定要不要给用户一句提示。
+     */
+    public static final class AiReply {
+        public final String content;
+        /** true = 主模型没答上，这条是下游模型答的 */
+        public final boolean degraded;
+        /** 实际出话的模型；失败时为 null */
+        public final String model;
+        /** 降级原因（429 / 熔断器打开 / 空正文 …），仅日志与排障用 */
+        public final String reason;
+
+        private AiReply(String content, boolean degraded, String model, String reason) {
+            this.content = content;
+            this.degraded = degraded;
+            this.model = model;
+            this.reason = reason;
+        }
+
+        static AiReply of(String content, String model) {
+            return new AiReply(content, false, model, null);
+        }
+
+        static AiReply degraded(String content, String model, String reason) {
+            return new AiReply(content, true, model, reason);
+        }
+
+        static AiReply failed() {
+            return new AiReply(null, false, null, null);
+        }
+    }
+
+    /**
+     * 降级链：主模型之后按顺序尝试的模型，全部走 fast 端点。
+     * <p>
+     * 为什么是链而不是单个备胎：免费模型的高峰期是错开的——8B 挤爆时 27B 未必挤，
+     * 27B 也挂了还有 7B 垫底。多试一次的成本只是几百毫秒，比让用户看到「AI 调用失败」划算。
+     * <p>
+     * BYOK 用户返回空：他自己的 Key 属于他自己的服务商，不能拿去请求我们配的端点。
+     */
+    private List<String> fallbackChainFor(String currentModel, String userId) {
+        if (!fastFallbackEnabled) {
+            return Collections.emptyList();
+        }
+        if (fastBaseUrl == null || fastBaseUrl.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        String resolved = resolveKey(userId);
+        if (resolved == null || currentKeySource(resolved, userId) != KeySource.SYSTEM) {
+            return Collections.emptyList();
+        }
+        List<String> chain = new ArrayList<>();
+        String raw = fallbackModelsConfig == null ? "" : fallbackModelsConfig.trim();
+        for (String part : raw.split(",")) {
+            String m = part.trim();
+            if (!m.isEmpty() && !m.equals(currentModel) && !chain.contains(m)) {
+                chain.add(m);
+            }
+        }
+        // 没配链就退回单个快模型，行为与之前一致
+        if (chain.isEmpty() && fastModel != null && !fastModel.trim().isEmpty()
+                && !fastModel.equals(currentModel)) {
+            chain.add(fastModel);
+        }
+        return chain;
+    }
+
+    /**
+     * 这个模型要不要显式关思考。
+     * <p>
+     * 只对推理模型（默认匹配 Qwen3）加 enable_thinking:false。降级链跨服务商时这一条很关键：
+     * 对 GLM 发这个字段属于不认识的参数，可能直接 400；而 Qwen3 不关就会把 max_tokens
+     * 全烧在思考上，回来正文是空的。
+     */
+    private boolean shouldDisableThinking(String effModel) {
+        if (!disableThinking || effModel == null) {
+            return false;
+        }
+        String raw = disableThinkingModels == null ? "Qwen3" : disableThinkingModels;
+        for (String part : raw.split(",")) {
+            String keyword = part.trim();
+            if (!keyword.isEmpty() && effModel.toLowerCase().contains(keyword.toLowerCase())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -692,10 +832,12 @@ public class AiClient {
      *                      429 风暴会把全局熔断打开，此时若还按闸门走，等于把降级通道也一起关掉
      */
     private ChatRound runChatRound(List<AiMessage> messages, boolean jsonMode, String model, String userId,
-                                   int maxTokens, PromptEvalRecorder.Usage usage, boolean bypassCircuit) {
-        // 快模型独立路由：仅当本次 model 命中 ai.fast-model 且配置了 ai.fast-base-url 时生效
-        boolean fastRoute = fastBaseUrl != null && !fastBaseUrl.trim().isEmpty()
-                && model != null && model.equals(fastModel);
+                                   int maxTokens, PromptEvalRecorder.Usage usage, boolean bypassCircuit,
+                                   boolean forceFastEndpoint) {
+        // 快模型独立路由：命中 ai.fast-model 才自动切；降级链上的候选模型靠 forceFastEndpoint 强制切，
+        // 否则它们会带着 fast 服务商的模型名去打主端点，必然 4xx
+        boolean fastRoute = forceFastEndpoint || (fastBaseUrl != null && !fastBaseUrl.trim().isEmpty()
+                && model != null && model.equals(fastModel));
         String resolvedKey;
         KeySource keySource;
         if (fastRoute) {
@@ -731,6 +873,10 @@ public class AiClient {
         }
         if (jsonMode) {
             body.put("response_format", JSONObject.parseObject("{\"type\":\"json_object\"}"));
+        }
+        if (shouldDisableThinking(effModel)) {
+            // 只对 Qwen3 这类推理模型加；GLM 走的是 thinking:{type:disabled}，不认这个字段
+            body.put("enable_thinking", false);
         }
 
         HttpHeaders headers = new HttpHeaders();
@@ -776,6 +922,15 @@ public class AiClient {
                 }
                 String content = choices.getJSONObject(0).getJSONObject("message").getString("content");
                 log.debug("AI 回复长度: {}", content != null ? content.length() : 0);
+                // 推理模型（Qwen3 / 星辰 / DeepSeek-R 系列）会先写 reasoning_content，
+                // 一旦 max_tokens 被思考过程吃光，content 就会是空串或 null。
+                // 空回复对调用方等于失败，但以前这里照样算 ok，于是既不降级也不报错，
+                // 用户看到的是「模型回了个空白」——比报错更难查。
+                if (content == null || content.trim().isEmpty()) {
+                    log.warn("AI 返回空正文（很可能是 reasoning 吃光了 max_tokens），转降级");
+                    onFailure();
+                    return ChatRound.degradable("空正文");
+                }
                 onSuccess();
                 return ChatRound.ok(content);
             } catch (HttpClientErrorException e) {
@@ -808,9 +963,13 @@ public class AiClient {
                         attempt + 1, attempts + 1, e.getMessage());
             }
         }
-        log.error("AI 调用重试 {} 次后仍失败", attempts, lastErr);
+        // 走到这里的只有 5xx 和网络异常/超时（4xx 在上面已经直接返回了）。
+        // 这两类恰恰是「换一家大概率立刻就好」：上游模型下线时请求会一直挂到读超时，
+        // 5xx 则是对方自己炸了。以前这里返回 failed（不可降级），结果降级通道等于摆设——
+        // 一个下线的模型名就能让 AI 彻底不可用，而旁边明明还有一家能回。
+        log.error("AI 调用重试 {} 次后仍失败，转降级：{}", attempts, lastErr);
         onFailure();
-        return ChatRound.failed();
+        return ChatRound.degradable(lastErr == null ? "5xx/网络异常" : lastErr.getClass().getSimpleName());
     }
 
     /**
@@ -902,16 +1061,25 @@ public class AiClient {
             return first.text;
         }
         if (!first.retryable) {
-            return null;
+            return null;   // 已经吐过字再换家，用户会看到两段拼接
         }
         String fastKey = fastKeyOrNull();
-        String fast = fallbackModelFor(model, userId);
-        if (fast == null || fastKey == null) {
+        if (fastKey == null) {
             return null;
         }
-        log.warn("流式降级到快模型: {} -> {}（原因: {}）", model, fast, first.reason);
-        StreamRound second = runStreamRound(messages, onDelta, fastBaseUrl.trim(), fast, fastKey);
-        return second.ok ? second.text : null;
+        StreamRound round = first;
+        for (String candidate : fallbackChainFor(model, userId)) {
+            log.warn("流式降级尝试: {} -> {}（原因: {}）", model, candidate, round.reason);
+            round = runStreamRound(messages, onDelta, fastBaseUrl.trim(), candidate, fastKey);
+            if (round.ok) {
+                return round.text;
+            }
+            if (!round.retryable) {
+                // 这一家已经吐了几个字才断：再换一家就是两段拼接，宁可少说也别精神分裂
+                break;
+            }
+        }
+        return null;
     }
 
     /**
@@ -954,6 +1122,9 @@ public class AiClient {
         body.put("messages", JSON.parseArray(JSON.toJSONString(messages)));
         body.put("temperature", 0.8);
         body.put("stream", true);
+        if (shouldDisableThinking(effModel)) {
+            body.put("enable_thinking", false);
+        }
 
         StringBuilder full = new StringBuilder();
         AtomicBoolean firstSeen = new AtomicBoolean(false);
@@ -988,7 +1159,12 @@ public class AiClient {
             if (response.statusCode() != 200) {
                 log.warn("AI 流式响应异常 status={}", response.statusCode());
                 onFailure();
-                return response.statusCode() == 429 ? StreamRound.retryable("429") : StreamRound.failed();
+                // 还停在响应头阶段、一个字都没吐，所以换一家重来不会有「拼接」问题。
+                // 5xx 是对方自己炸了，跟 429 一样属于「换一家还有救」；4xx 才是请求本身有问题。
+                boolean anotherVendorHelps = response.statusCode() == 429 || response.statusCode() >= 500;
+                return anotherVendorHelps
+                        ? StreamRound.retryable("HTTP " + response.statusCode())
+                        : StreamRound.failed();
             }
             try (java.util.stream.Stream<String> lines = response.body()) {
                 opened.set(lines);
@@ -1106,27 +1282,6 @@ public class AiClient {
             return fastApiKey.trim();
         }
         return isKeyValid(apiKey) ? apiKey.trim() : null;
-    }
-
-    /**
-     * 降级目标：能换过去返回快模型名，否则 null。
-     * <p>
-     * 三道否决：开关关掉、没配快模型路由（换过去还是同一个模型就没意义）、
-     * 本次用的是用户自己的 Key —— BYOK 的 Key 只属于他自己的服务商，
-     * 拿去请求我们配的快模型端点属于越权使用。
-     */
-    private String fallbackModelFor(String currentModel, String userId) {
-        if (!fastFallbackEnabled) {
-            return null;
-        }
-        if (fastBaseUrl == null || fastBaseUrl.trim().isEmpty()) {
-            return null;
-        }
-        if (fastModel == null || fastModel.trim().isEmpty() || fastModel.equals(currentModel)) {
-            return null;
-        }
-        String resolved = resolveKey(userId);
-        return currentKeySource(resolved, userId) == KeySource.SYSTEM ? fastModel : null;
     }
 
     /** java.net.http.HttpClient 懒加载：RestTemplate 不支持流式响应，这里专用 */

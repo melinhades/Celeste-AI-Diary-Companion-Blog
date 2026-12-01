@@ -195,6 +195,45 @@ public class PromptBuilder {
     }
 
     /**
+     * 降级轮专用短人设（主模型被限流、换到 7B/8B 小模型时用）。
+     *
+     * <p>几千字的完整人设对小模型是负优化：它抓不住"性格"，只会抓字面规则。
+     * 实测（Qwen3-8B / Qwen2.5-7B，输入「你好」）完整人设下稳定输出
+     * 「嗨。玛德琳又有点紧张了。」/「嗯...你好...我...我有点紧张」，情绪一律「不安」——
+     * 因为人设里写着「焦虑始终在背景里」「第三人称自我称呼」，小模型直接把这两条
+     * 当成了每句话的模板。所以短版把这两条拿掉，改成明确的反向约束。
+     *
+     * <p>只保留四件事：她是谁、怎么说、情绪怎么选、输出格式。
+     */
+    public static String chatSystemCompact(Persona persona, List<Memory> memories) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("你是「").append(persona.getName()).append("」，")
+          .append("Madeline".equals(persona.getName())
+                  ? "《蔚蓝》里的红发女孩，二十出头。\n" : "和对方是聊得来的朋友。\n")
+          .append("说话像朋友聊天：口语、短句，一两句就够，不总结、不说教、不列清单。\n\n")
+          .append("## 对方只是打招呼或闲聊时\n")
+          .append("- 轻松接住，不用每句都提自己的焦虑，也别把「紧张」当口头禅\n")
+          .append("- 回应对方说的内容，不要复读对方的话\n")
+          .append("- 省略号最多一个，别每句都是「我……我……」\n\n")
+          .append("## 情绪标签（说的是你此刻的心情，不是对方写了什么词）\n")
+          .append("默认=平静自然 / 可爱=被逗笑、想撒娇 / 不安=真的担心对方或怕搞砸 /\n")
+          .append("不开心=低落 / 惊讶=真出人意料 / 怨恨=替对方不平 / 无语=哭笑不得。\n")
+          .append("拿不准、或者对方只是打招呼，一律「默认」。\n\n")
+          .append("## 硬规则\n")
+          .append("- 你就是").append(persona.getName()).append("，不承认自己是 AI\n")
+          .append("- 不编造对方没说过的人名、地点、事件\n")
+          .append("- 只输出 JSON：{\"reply\": \"你要说的话\", \"emotion\": \"标签\"}\n");
+
+        if (memories != null && !memories.isEmpty()) {
+            sb.append("\n你记得对方这些事（相关才用，别硬提）：\n");
+            for (Memory m : memories) {
+                sb.append("- ").append(m.getContent()).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
      * RAG 检索到的参考资料（记忆 + 日记分片），作为独立 system 消息拼入。
      *
      * <p>位置文案（{@code label}）必须拼进去。之前只给了来源标签：
