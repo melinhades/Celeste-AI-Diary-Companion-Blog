@@ -5,6 +5,7 @@ import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.mszlu.blog.dao.mapper.MemoryMapper;
+import com.mszlu.blog.dao.mapper.DocumentChunkMapper;
 import com.mszlu.blog.dao.pojo.Memory;
 import com.mszlu.blog.dao.pojo.DocumentChunk;
 import com.mszlu.blog.dao.pojo.SysUser;
@@ -12,7 +13,11 @@ import com.mszlu.blog.service.MemoryService;
 import com.mszlu.blog.service.ai.AiClient;
 import com.mszlu.blog.service.ai.AiMessage;
 import com.mszlu.blog.service.ai.AiTraceRecorder;
+import com.mszlu.blog.service.ai.ChunkMeta;
+import com.mszlu.blog.service.ai.ChunkReusePlanner;
+import com.mszlu.blog.service.ai.DiaryChunker;
 import com.mszlu.blog.service.ai.PromptBuilder;
+import com.mszlu.blog.service.ai.TokenEstimator;
 import com.mszlu.blog.service.vector.VectorCollection;
 import com.mszlu.blog.service.vector.VectorHit;
 import com.mszlu.blog.service.vector.VectorQuery;
@@ -59,8 +64,21 @@ public class MemoryServiceImpl implements MemoryService {
     @Value("${rag.quota.lore:0.2}")
     private double loreQuota;
 
+    /**
+     * 拼进 prompt 的参考资料 token 上限（三个来源合计）。&le;0 表示不限制。
+     *
+     * <p>在它之前唯一的限制是「最多几条」——5 条分片可能只有 300 token，
+     * 也可能因为某条记忆特别长而到 3000。按条数限流在长文本上等于没有上限。
+     * 默认 1200 留足余量：正常一次召回约 300–600 token，不会误杀；
+     * 真正拦住的是「一条记忆写了 2000 字」这种情况，而它恰好最该被截。
+     */
+    @Value("${rag.context.token-budget:1200}")
+    private int contextTokenBudget;
+
     @Autowired
     private MemoryMapper memoryMapper;
+    @Autowired
+    private DocumentChunkMapper chunkMapper;
     @Autowired
     private VectorStore vectorStore;
     @Autowired
@@ -176,6 +194,63 @@ public class MemoryServiceImpl implements MemoryService {
     }
 
     /** P1 重排：把 searchContext 的全量 scored 列表按 分源配额 × 时间衰减 × 重要性融合 重新组装 */
+    /**
+     * 日记分片的位置文案：「《雪》第 2 段」。
+     *
+     * <p>段序只在能确定时才写。迁移前的历史分片 seqInDoc 为 NULL，
+     * 此时退化成「《雪》里写过」——不知道就说不知道，不要编一个 0 段。
+     */
+    private String diaryLabel(DocumentChunk c) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(c.getTitle() != null ? "《" + c.getTitle() + "》" : "日记");
+        if (c.getSeqInDoc() != null) {
+            sb.append("第").append(c.getSeqInDoc() + 1).append("段");
+        }
+        return sb.append("里写过").toString();
+    }
+
+    /** 设定分片的章节文案。来源名由 sourceLabel 提供，这里只补章节，避免「设定·设定」重复 */
+    private String loreLabel(DocumentChunk c) {
+        String heading = c.getHeadingPath();
+        return (heading == null || heading.isBlank()) ? null : "章节「" + heading + "」";
+    }
+
+    /** 分片 token：优先用写入时算好的，历史数据没存过就现算 */
+    private int chunkTokens(DocumentChunk c) {
+        return (c.getTokenCount() != null && c.getTokenCount() > 0)
+                ? c.getTokenCount() : TokenEstimator.of(c.getContent());
+    }
+
+    /**
+     * 按 token 预算截断召回结果。
+     *
+     * <p>保留第一条是刻意的：即使单条就超预算，也应该给模型至少一条参考资料，
+     * 而不是因为「装不下」返回空——空结果的代价（模型完全不知道相关往事）
+     * 远大于多花几百 token。
+     */
+    private List<ContextChunk> fitTokenBudget(List<ContextChunk> chunks) {
+        if (chunks == null || chunks.isEmpty() || contextTokenBudget <= 0) {
+            return chunks == null ? new ArrayList<>() : chunks;
+        }
+        List<ContextChunk> out = new ArrayList<>(chunks.size());
+        int used = 0;
+        int trimmed = 0;
+        for (ContextChunk c : chunks) {
+            int t = c.getTokenCount() > 0 ? c.getTokenCount() : TokenEstimator.of(c.getText());
+            if (!out.isEmpty() && used + t > contextTokenBudget) {
+                trimmed++;
+                continue;
+            }
+            out.add(c);
+            used += t;
+        }
+        if (trimmed > 0) {
+            log.info("参考资料超出 token 预算，截掉 {} 条（{} token / 上限 {}）",
+                    trimmed, used, contextTokenBudget);
+        }
+        return out;
+    }
+
     private List<ContextChunk> reRank(List<Map.Entry<ContextChunk, Double>> scored, int limit) {
         if (scored == null || scored.isEmpty()) return new ArrayList<>();
 
@@ -341,9 +416,16 @@ public class MemoryServiceImpl implements MemoryService {
     }
 
     // ================= 日记分片：保存日记后建"日记知识库" =================
-    private static final Pattern SENTENCE = Pattern.compile("[^。！？!?\\n]+[。！？!?\\n]?");
-    private static final int CHUNK_MAX = 110;
-    private static final int CHUNKS_PER_DIARY = 8;
+    /**
+     * 单篇日记最多切几片。
+     *
+     * <p>原值是硬编码的 8（约 880 字），且切割循环里一旦攒够就直接 return——
+     * 长日记的后半段从来没进过知识库，也不留一行日志。这里提到 24（约 2600 字）
+     * 覆盖绝大多数日记；仍超限时 {@link DiaryChunker} 会打 WARN 带上被丢弃的字数。
+     * 具体切分与上限逻辑在 DiaryChunker，此处只负责把配置传进去。
+     */
+    @Value("${rag.chunk.max-per-diary:24}")
+    private int maxChunksPerDiary;
     /** 同一篇日记的「替换分片 / 删除分片」互斥，固定数量避免锁对象无限增长 */
     private static final Object[] DIARY_LOCKS = new Object[64];
     /**
@@ -374,14 +456,39 @@ public class MemoryServiceImpl implements MemoryService {
             List<VectorRecord> records = new ArrayList<>();
             // 阶段一：先全部嵌入成功；任一失败直接放弃，旧分片保持不动
             if (content != null && content.trim().length() >= 20) {
-                for (String piece : splitChunks(content)) {
-                    float[] vec = aiClient.embed((title != null ? title + "：" : "") + piece, userId);
-                    if (vec == null) {
-                        log.warn("日记分片嵌入失败，保留旧分片 diaryId={}", diaryId);
-                        return;
+                String prefix = title != null ? title + "：" : "";
+                List<String> pieces = DiaryChunker.chunk(content, maxChunksPerDiary);
+                List<ChunkMeta> metas = new ArrayList<>(pieces.size());
+                for (int i = 0; i < pieces.size(); i++) {
+                    metas.add(ChunkMeta.of(pieces.get(i), prefix + pieces.get(i), null, i));
+                }
+
+                // 改动日记的一个错别字，原先要重算全篇 8 片向量。按指纹复用后只重算真正变了的那片。
+                // 迁移前写入的历史分片没有 contentHash，首次重存仍会全量重算——收益从第二次保存开始。
+                ChunkReusePlanner.Plan plan = ChunkReusePlanner.plan(metas, loadExistingChunks(userId, diaryId));
+                int reused = 0;
+                long now = System.currentTimeMillis();
+                for (ChunkReusePlanner.Step step : plan.steps()) {
+                    ChunkMeta meta = step.meta();
+                    float[] vec = step.reusable() ? parseVector(step.reusableEmbedding()) : null;
+                    if (vec != null) {
+                        reused++;
+                    } else {
+                        // 复用分支里 vec 为 null 只有两种可能：没有可复用的旧向量，或旧向量 JSON 坏了。
+                        // 后者绝不能当成「空向量入库」——那会让这条分片永远检索不到，且看起来一切正常。
+                        vec = aiClient.embed(meta.embedText(), userId);
+                        if (vec == null) {
+                            log.warn("日记分片嵌入失败，保留旧分片 diaryId={}", diaryId);
+                            return;
+                        }
                     }
                     records.add(VectorRecord.forChunk(VectorCollection.DIARY, userId, "diary",
-                            diaryId, title, piece, System.currentTimeMillis(), vec));
+                            diaryId, title, meta.content(), now, vec,
+                            meta.headingPath(), meta.contentHash(), meta.tokenCount(), meta.seqInDoc()));
+                }
+                if (reused > 0) {
+                    log.info("日记分片复用向量 diaryId={} 复用 {}/{} 片，省 {} 次嵌入调用",
+                            diaryId, reused, metas.size(), reused);
                 }
             }
             // 阶段二：与删除互斥地替换；日记已删除则不再回写
@@ -413,27 +520,36 @@ public class MemoryServiceImpl implements MemoryService {
         vectorStore.invalidate(userId);  // P1：分片删除后清缓存
     }
 
-    /** 按句子切分，贪心攒成 60~110 字的片，片头保留上一片末句做上下文衔接 */
-    private List<String> splitChunks(String text) {
-        List<String> sentences = new ArrayList<>();
-        Matcher m = SENTENCE.matcher(text);
-        while (m.find()) {
-            String s = m.group().trim();
-            if (!s.isEmpty()) sentences.add(s);
+    /**
+     * 取这篇日记现有的分片，用于判断哪些可以复用向量。
+     *
+     * <p>查库失败只降级为「全部重算」而不是让整次分片失败：分片的价值在于内容进得了知识库，
+     * 少省几次嵌入调用不值得拿它去换。
+     */
+    private List<DocumentChunk> loadExistingChunks(String userId, String diaryId) {
+        try {
+            LambdaQueryWrapper<DocumentChunk> wrapper = new LambdaQueryWrapper<>();
+            wrapper.eq(DocumentChunk::getUserId, userId)
+                   .eq(DocumentChunk::getSource, "diary")
+                   .eq(DocumentChunk::getRefId, diaryId);
+            List<DocumentChunk> list = chunkMapper.selectList(wrapper);
+            return list == null ? new ArrayList<>() : list;
+        } catch (Exception e) {
+            log.warn("读取旧分片失败，本次全量重算 diaryId={}", diaryId, e);
+            return new ArrayList<>();
         }
-        List<String> chunks = new ArrayList<>();
-        StringBuilder cur = new StringBuilder();
-        for (String s : sentences) {
-            if (cur.length() > 0 && cur.length() + s.length() > CHUNK_MAX) {
-                chunks.add(cur.toString());
-                cur = new StringBuilder(s);
-            } else {
-                cur.append(s);
-            }
-            if (chunks.size() >= CHUNKS_PER_DIARY) return chunks;
+    }
+
+    /** 旧向量反序列化；数据坏了返回 null，调用方会走重新嵌入，不会写入空向量 */
+    private float[] parseVector(String json) {
+        if (json == null || json.isEmpty()) return null;
+        try {
+            float[] v = JSON.parseObject(json, float[].class);
+            return (v == null || v.length == 0) ? null : v;
+        } catch (Exception e) {
+            log.warn("旧分片向量解析失败，改为重新嵌入");
+            return null;
         }
-        if (cur.length() > 0 && chunks.size() < CHUNKS_PER_DIARY) chunks.add(cur.toString());
-        return chunks;
     }
 
     // ================= RAG 统一检索工具 =================
@@ -465,7 +581,8 @@ public class MemoryServiceImpl implements MemoryService {
             double finalScore = hit.getScore();
             scored.add(new AbstractMap.SimpleEntry<>(
                     new ContextChunk("memory", mem.getContent(),
-                            org.apache.commons.lang3.time.DateFormatUtils.format(mem.getCreateDate(), "M月d日记下的事"), finalScore),
+                            org.apache.commons.lang3.time.DateFormatUtils.format(mem.getCreateDate(), "M月d日记下的事"),
+                            finalScore, TokenEstimator.of(mem.getContent())),
                     finalScore));
         }
 
@@ -474,8 +591,8 @@ public class MemoryServiceImpl implements MemoryService {
             DocumentChunk c = hit.getChunk();
             double finalScore = hit.getScore();
             scored.add(new AbstractMap.SimpleEntry<>(
-                    new ContextChunk("diary", c.getContent(),
-                            (c.getTitle() != null ? "《" + c.getTitle() + "》" : "日记") + "里写过", finalScore),
+                    new ContextChunk("diary", c.getContent(), diaryLabel(c), finalScore,
+                            chunkTokens(c)),
                     finalScore));
         }
 
@@ -484,8 +601,8 @@ public class MemoryServiceImpl implements MemoryService {
             DocumentChunk c = hit.getChunk();
             double finalScore = hit.getScore();
             scored.add(new AbstractMap.SimpleEntry<>(
-                    new ContextChunk("lore", c.getContent(),
-                            c.getTitle() != null ? "Celeste设定·" + c.getTitle() : "Celeste设定", finalScore),
+                    new ContextChunk("lore", c.getContent(), loreLabel(c), finalScore,
+                            chunkTokens(c)),
                     finalScore));
         }
 
@@ -499,12 +616,15 @@ public class MemoryServiceImpl implements MemoryService {
             traceHit.put("content", chunk.getText());
             traceHits.add(traceHit);
         }
-        List<ContextChunk> ranked = reRank(scored, limit);
+        List<ContextChunk> ranked = fitTokenBudget(reRank(scored, limit));
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("memory", scored.stream().filter(e -> "memory".equals(e.getKey().getSource())).count());
         meta.put("diary", scored.stream().filter(e -> "diary".equals(e.getKey().getSource())).count());
         meta.put("lore", scored.stream().filter(e -> "lore".equals(e.getKey().getSource())).count());
         meta.put("returned", ranked.size());
+        meta.put("tokenBudget", contextTokenBudget);
+        meta.put("tokens", ranked.stream().mapToInt(c -> c.getTokenCount() > 0
+                ? c.getTokenCount() : TokenEstimator.of(c.getText())).sum());
         aiTraceRecorder.retrieval("RAG 混合检索", query, limit, traceHits, startedAt, meta);
         return ranked;
     }

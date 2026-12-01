@@ -34,6 +34,15 @@ public interface DiaryService {
     /** 日记伴侣流式版（v1 扩展）：多轮会话记忆 + 实时中断 + 双模态情绪 + 人格检查 + 全链路日志 */
     void companionStream(CompanionParam param, jakarta.servlet.http.HttpServletResponse response);
 
+    /**
+     * 断流续读：把 afterSeq 之后的已下发帧补发一遍。
+     *
+     * @param turnId   客户端上一轮记住的轮次，用来防止把两轮不同的回复拼成一段；可空
+     * @param afterSeq 已收到的最大帧序号，0 表示从头
+     */
+    void companionReplay(String userId, String sessionId, Integer turnId, int afterSeq,
+                         jakarta.servlet.http.HttpServletResponse response);
+
     /** 获取日记详情 */
     Result getById(String diaryId);
 

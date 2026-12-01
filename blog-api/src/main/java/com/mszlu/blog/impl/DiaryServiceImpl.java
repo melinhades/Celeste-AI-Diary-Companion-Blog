@@ -18,6 +18,7 @@ import com.mszlu.blog.service.SysUserService;
 import com.mszlu.blog.service.ai.AiClient;
 import com.mszlu.blog.service.ai.AiMessage;
 import com.mszlu.blog.service.ai.AiTraceRecorder;
+import com.mszlu.blog.service.ai.SseReplayBuffer;
 import com.mszlu.blog.service.ai.PromptBuilder;
 import com.mszlu.blog.service.ai.BadelineStageRules;
 import com.mszlu.blog.service.diarychat.*;
@@ -99,6 +100,9 @@ public class DiaryServiceImpl implements DiaryService {
     private AiClient aiClient;
     @Autowired
     private AiTraceRecorder aiTraceRecorder;
+    /** 断流续读缓冲：已下发帧按 seq 留一小段时间，客户端带 afterSeq 回来只补缺口 */
+    @Autowired
+    private SseReplayBuffer sseReplayBuffer;
 
     @Autowired
     @Qualifier("aiExecutor")
@@ -688,6 +692,35 @@ public class DiaryServiceImpl implements DiaryService {
         }
     }
 
+    @Override
+    public void companionReplay(String userId, String sessionId, Integer turnId, int afterSeq,
+                                jakarta.servlet.http.HttpServletResponse response) {
+        response.setContentType("text/event-stream;charset=UTF-8");
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("X-Accel-Buffering", "no");
+        try {
+            SseReplayBuffer.Replay replay = sseReplayBuffer.replay(userId, sessionId, turnId, afterSeq);
+            if (!replay.available()) {
+                // 必须显式说「不能续读」。返回空流会被客户端理解成「你没漏任何东西」，
+                // 于是用户永远缺一截正文，而且没人知道。
+                sseEvent(response, "replay-unavailable",
+                        "{\"reason\":" + JSON.toJSONString(replay.reason())
+                                + ",\"turnId\":" + replay.turnId() + "}");
+                return;
+            }
+            for (SseReplayBuffer.Frame f : replay.frames()) {
+                // 回放自己不再入缓冲：否则每续读一次就把 seq 又推高一截，越读越多
+                writeSseFrame(response, f.event(), f.data(), f.seq());
+            }
+            sseEvent(response, "replay-end",
+                    "{\"state\":\"" + replay.state() + "\",\"turnId\":" + replay.turnId()
+                            + ",\"seq\":" + replay.nextSeq() + "}");
+        } catch (Exception e) {
+            // 续读是补救手段，失败就是失败：让客户端重新发起全量，不要在服务端重试
+            log.info("日记伴侣续读中断 sessionId={}", sessionId, e);
+        }
+    }
+
     /**
      * companionStream 的主体：拿到「决策锁」后执行。
      * 整轮只使用入口处冻结的 draftSnippet，不再回头看用户后续改动；
@@ -713,6 +746,9 @@ public class DiaryServiceImpl implements DiaryService {
         // 会话过期时 getOrCreate 会换新 sessionId：落库与回传都必须以 buf 为准，否则每轮都会新开孤儿会话
         String replySessionId = buf.sessionId;
         int turnId = buf.turnCount + 1;
+        // 这一轮的帧从这里开始记。同 session 的上一轮记录会被覆盖，
+        // 客户端若拿着上一轮的 afterSeq 回来，turnId 校验会让它被判为不可续读
+        SseReplayBuffer.Turn replayTurn = sseReplayBuffer.begin(userId, replySessionId, turnId);
 
         // P3.4 续接功能：从上一轮中断点恢复
         String resumeContext = null;
@@ -883,209 +919,214 @@ public class DiaryServiceImpl implements DiaryService {
                 new AiMessage("user", reactSnippet)
         );
 
-        // —— SSE 协议层（保留 v0 完整逻辑） ——
-        response.setContentType("text/event-stream;charset=UTF-8");
-        response.setHeader("Cache-Control", "no-cache");
-        response.setHeader("X-Accel-Buffering", "no");
+        try {
+            // —— SSE 协议层（保留 v0 完整逻辑） ——
+            response.setContentType("text/event-stream;charset=UTF-8");
+            response.setHeader("Cache-Control", "no-cache");
+            response.setHeader("X-Accel-Buffering", "no");
 
-        StringBuilder full = new StringBuilder();          // 模型原始全文（仅日志用）
-        StringBuilder rawBuf = new StringBuilder();        // 尚未处理的流片段
-        StringBuilder emitted = new StringBuilder();       // 已放行文本（= 落库 = 下一轮上下文 = done.len）
-        boolean[] headDone = {false};                      // 头部情绪/沉默标记是否已解析完
-        boolean[] silent = {false};
-        boolean[] emotionEmitted = {false};
-        boolean[] aborted = {false};
-        String[] emotionOut = {"默认"};
-        String[] filterReason = {null};
-        int[] firstDeltaMs = {0};
+            StringBuilder full = new StringBuilder();          // 模型原始全文（仅日志用）
+            StringBuilder rawBuf = new StringBuilder();        // 尚未处理的流片段
+            StringBuilder emitted = new StringBuilder();       // 已放行文本（= 落库 = 下一轮上下文 = done.len）
+            boolean[] headDone = {false};                      // 头部情绪/沉默标记是否已解析完
+            boolean[] silent = {false};
+            boolean[] emotionEmitted = {false};
+            boolean[] aborted = {false};
+            String[] emotionOut = {"默认"};
+            String[] filterReason = {null};
+            int[] firstDeltaMs = {0};
 
-        if (crisisRisk) {
-            // 危机文本不进入模型生成：直接给定安全回应（S1），避免模型自由发挥
-            try {
-                emitStreamDelta(response, "嗯，我在听～", emotionEmitted, emotionOut, firstDeltaMs, t0);
-            } catch (java.io.IOException io) {
-                log.info("日记伴侣 SSE 输出中断 sessionId={}", sessionId);
-                return;
-            }
-            emitted.append("嗯，我在听～");
-        } else {
-            try {
-                aiClient.streamChat(messages, delta -> {
-                    // 中断检查：每帧都查，避免客户端已放弃仍在生成
-                    if (interruptManager.isInterrupted(sessionId)) {
-                        throw new RuntimeException("interrupted by client");
-                    }
-                    full.append(delta);
-                    rawBuf.append(delta);
-
-                    try {
-                        // 1) 头部标记：未确定前不输出，避免 [emotion:x] / [沉默] 被当成正文
-                        if (!headDone[0]) {
-                            String s = rawBuf.toString();
-                            if (s.isEmpty()) return;
-                            if (s.startsWith("[沉默]")) {
-                                headDone[0] = true;
-                                silent[0] = true;
-                                rawBuf.setLength(0);
-                            } else if (s.startsWith("[")) {
-                                int close = s.indexOf(']');
-                                if (close < 0) {
-                                    // 前缀可能还没吐完；留 16 字窗口，超时按普通文本处理，避免卡住
-                                    if (s.length() <= 16) return;
-                                } else {
-                                    java.util.regex.Matcher em = STREAM_EMOTION_PREFIX.matcher(s);
-                                    if (em.lookingAt()) {
-                                        emotionOut[0] = normalizeHerEmotion(em.group(1));
-                                        rawBuf.setLength(0);
-                                        rawBuf.append(s.substring(em.end()));
-                                    }
-                                }
-                                headDone[0] = true;
-                            } else {
-                                headDone[0] = true;
-                            }
-                        }
-                        if (silent[0]) return;
-
-                        // 2) 句级闸门：凑够一句先检查，通过立即下发（首字延迟≈第一句生成耗时）
-                        while (rawBuf.length() > 0) {
-                            int cut = nextSentenceCut(rawBuf);
-                            if (cut <= 0) break;
-                            String sentence = rawBuf.substring(0, cut);
-                            rawBuf.delete(0, cut);
-                            String[] emitText = {""};
-                            String clean = gateSentence(sentence, systemPrompt.toString(), reactSnippet,
-                                    intent, userId, sessionId, strictCheck, mustSpeak, filterReason, emitText);
-                            if (emitText[0].isEmpty()) continue;
-                            String out = emitText[0];
-                            // 只对整段回复的第一块剥离开头空白；句中开头空格是上一句留下的
-                            // 词间分隔（如 "Really? Yes." 里的 " Yes."），必须原样保留
-                            if (emitted.length() == 0) {
-                                out = out.stripLeading();
-                                clean = clean.stripLeading();
-                            }
-                            if (out.isEmpty()) continue;
-                            emitStreamDelta(response, out, emotionEmitted, emotionOut, firstDeltaMs, t0);
-                            emitted.append(clean);
-                        }
-                    } catch (java.io.IOException io) {
-                        aborted[0] = true;
-                        throw new RuntimeException(io);
-                    }
-                });
-            } catch (Exception e) {
-                if ("interrupted by client".equals(e.getMessage())) {
-                    log.info("日记伴侣会话流中断 sessionId={}", sessionId);
-                } else {
-                    log.warn("日记伴侣流式反馈中断 userId={}", userId, e);
-                }
-            }
-
-            boolean interrupted = interruptManager.isInterrupted(sessionId);
-            interruptManager.consumeAndClear(sessionId);
-            if (interrupted || aborted[0]) return;
-
-            // 流在情绪标记中途结束：宁可丢弃残片，也不要把 "[emotion:不" 当正文发给用户
-            if (!headDone[0] && rawBuf.length() > 0
-                    && rawBuf.charAt(0) == '[' && rawBuf.indexOf("]") < 0) {
-                rawBuf.setLength(0);
-            }
-
-            // 3) 收尾：最后一段没有句末标点也要过同一道闸门
-            if (!silent[0] && rawBuf.length() > 0) {
-                String tail = rawBuf.toString();
-                rawBuf.setLength(0);
-                String[] emitText = {""};
-                String clean = gateSentence(tail, systemPrompt.toString(), reactSnippet,
-                        intent, userId, sessionId, strictCheck, mustSpeak, filterReason, emitText);
-                if (!emitText[0].isEmpty()) {
-                    String out = emitText[0];
-                    if (emitted.length() == 0) {
-                        out = out.stripLeading();
-                        clean = clean.stripLeading();
-                    }
-                    // 最后一块收掉结尾空白；中间块绝不能收，否则会和下一块首字粘连
-                    out = out.stripTrailing();
-                    clean = clean.stripTrailing();
-                    if (!out.isEmpty()) {
-                        try {
-                            emitStreamDelta(response, out, emotionEmitted, emotionOut, firstDeltaMs, t0);
-                        } catch (java.io.IOException io) {
-                            log.info("日记伴侣 SSE 输出中断 sessionId={}", sessionId);
-                            return;
-                        }
-                        emitted.append(clean);
-                    }
-                }
-            }
-
-            if (silent[0] || emitted.length() == 0) {
-                if (!silent[0]) {
-                    response.reset();
-                    response.setStatus(503);
-                    response.setContentType("application/json;charset=UTF-8");
-                    try { response.getWriter().write("{\"success\":false,\"code\":503,\"msg\":\"AI 暂时开小差，请稍后再试\"}"); } catch (Exception ignored) {}
+            if (crisisRisk) {
+                // 危机文本不进入模型生成：直接给定安全回应（S1），避免模型自由发挥
+                try {
+                    emitStreamDelta(response, replayTurn, "嗯，我在听～", emotionEmitted, emotionOut, firstDeltaMs, t0);
+                } catch (java.io.IOException io) {
+                    log.info("日记伴侣 SSE 输出中断 sessionId={}", sessionId);
                     return;
                 }
+                emitted.append("嗯，我在听～");
+            } else {
                 try {
-                    if (!emotionEmitted[0]) sseEvent(response, "emotion", emotionOut[0]);
-                    sseEvent(response, "silent", "");
-                    sseEvent(response, "done", "{\"silent\":true,\"sessionId\":\"" + replySessionId + "\",\"turnId\":" + turnId + "}");
-                } catch (java.io.IOException ignored) {}
-                return;
+                    aiClient.streamChat(messages, delta -> {
+                        // 中断检查：每帧都查，避免客户端已放弃仍在生成
+                        if (interruptManager.isInterrupted(sessionId)) {
+                            throw new RuntimeException("interrupted by client");
+                        }
+                        full.append(delta);
+                        rawBuf.append(delta);
+
+                        try {
+                            // 1) 头部标记：未确定前不输出，避免 [emotion:x] / [沉默] 被当成正文
+                            if (!headDone[0]) {
+                                String s = rawBuf.toString();
+                                if (s.isEmpty()) return;
+                                if (s.startsWith("[沉默]")) {
+                                    headDone[0] = true;
+                                    silent[0] = true;
+                                    rawBuf.setLength(0);
+                                } else if (s.startsWith("[")) {
+                                    int close = s.indexOf(']');
+                                    if (close < 0) {
+                                        // 前缀可能还没吐完；留 16 字窗口，超时按普通文本处理，避免卡住
+                                        if (s.length() <= 16) return;
+                                    } else {
+                                        java.util.regex.Matcher em = STREAM_EMOTION_PREFIX.matcher(s);
+                                        if (em.lookingAt()) {
+                                            emotionOut[0] = normalizeHerEmotion(em.group(1));
+                                            rawBuf.setLength(0);
+                                            rawBuf.append(s.substring(em.end()));
+                                        }
+                                    }
+                                    headDone[0] = true;
+                                } else {
+                                    headDone[0] = true;
+                                }
+                            }
+                            if (silent[0]) return;
+
+                            // 2) 句级闸门：凑够一句先检查，通过立即下发（首字延迟≈第一句生成耗时）
+                            while (rawBuf.length() > 0) {
+                                int cut = nextSentenceCut(rawBuf);
+                                if (cut <= 0) break;
+                                String sentence = rawBuf.substring(0, cut);
+                                rawBuf.delete(0, cut);
+                                String[] emitText = {""};
+                                String clean = gateSentence(sentence, systemPrompt.toString(), reactSnippet,
+                                        intent, userId, sessionId, strictCheck, mustSpeak, filterReason, emitText);
+                                if (emitText[0].isEmpty()) continue;
+                                String out = emitText[0];
+                                // 只对整段回复的第一块剥离开头空白；句中开头空格是上一句留下的
+                                // 词间分隔（如 "Really? Yes." 里的 " Yes."），必须原样保留
+                                if (emitted.length() == 0) {
+                                    out = out.stripLeading();
+                                    clean = clean.stripLeading();
+                                }
+                                if (out.isEmpty()) continue;
+                                emitStreamDelta(response, replayTurn, out, emotionEmitted, emotionOut, firstDeltaMs, t0);
+                                emitted.append(clean);
+                            }
+                        } catch (java.io.IOException io) {
+                            aborted[0] = true;
+                            throw new RuntimeException(io);
+                        }
+                    });
+                } catch (Exception e) {
+                    if ("interrupted by client".equals(e.getMessage())) {
+                        log.info("日记伴侣会话流中断 sessionId={}", sessionId);
+                    } else {
+                        log.warn("日记伴侣流式反馈中断 userId={}", userId, e);
+                    }
+                }
+
+                boolean interrupted = interruptManager.isInterrupted(sessionId);
+                interruptManager.consumeAndClear(sessionId);
+                if (interrupted || aborted[0]) return;
+
+                // 流在情绪标记中途结束：宁可丢弃残片，也不要把 "[emotion:不" 当正文发给用户
+                if (!headDone[0] && rawBuf.length() > 0
+                        && rawBuf.charAt(0) == '[' && rawBuf.indexOf("]") < 0) {
+                    rawBuf.setLength(0);
+                }
+
+                // 3) 收尾：最后一段没有句末标点也要过同一道闸门
+                if (!silent[0] && rawBuf.length() > 0) {
+                    String tail = rawBuf.toString();
+                    rawBuf.setLength(0);
+                    String[] emitText = {""};
+                    String clean = gateSentence(tail, systemPrompt.toString(), reactSnippet,
+                            intent, userId, sessionId, strictCheck, mustSpeak, filterReason, emitText);
+                    if (!emitText[0].isEmpty()) {
+                        String out = emitText[0];
+                        if (emitted.length() == 0) {
+                            out = out.stripLeading();
+                            clean = clean.stripLeading();
+                        }
+                        // 最后一块收掉结尾空白；中间块绝不能收，否则会和下一块首字粘连
+                        out = out.stripTrailing();
+                        clean = clean.stripTrailing();
+                        if (!out.isEmpty()) {
+                            try {
+                                emitStreamDelta(response, replayTurn, out, emotionEmitted, emotionOut, firstDeltaMs, t0);
+                            } catch (java.io.IOException io) {
+                                log.info("日记伴侣 SSE 输出中断 sessionId={}", sessionId);
+                                return;
+                            }
+                            emitted.append(clean);
+                        }
+                    }
+                }
+
+                if (silent[0] || emitted.length() == 0) {
+                    if (!silent[0]) {
+                        response.reset();
+                        response.setStatus(503);
+                        response.setContentType("application/json;charset=UTF-8");
+                        try { response.getWriter().write("{\"success\":false,\"code\":503,\"msg\":\"AI 暂时开小差，请稍后再试\"}"); } catch (Exception ignored) {}
+                        return;
+                    }
+                    try {
+                        if (!emotionEmitted[0]) sseEvent(response, "emotion", emotionOut[0]);
+                        sseEvent(response, "silent", "");
+                        sseEvent(response, "done", "{\"silent\":true,\"sessionId\":\"" + replySessionId + "\",\"turnId\":" + turnId + "}");
+                    } catch (java.io.IOException ignored) {}
+                    return;
+                }
             }
+
+            // 已发出的文本就是最终文本：用户所见 == 落库 == 下一轮上下文 == done.len
+            String finalText = emitted.toString();
+            if (finalText.isBlank()) finalText = "嗯，我在听～";
+            int firstDeltaMsVal = firstDeltaMs[0];
+
+            // —— v0：落库旧版 DiaryCompanion + 记忆维护 ——
+            DiaryCompanion companion = new DiaryCompanion();
+            companion.setUserId(userId);
+            companion.setSuggestion(finalText);
+            companion.setCreateDate(System.currentTimeMillis());
+            diaryCompanionMapper.insert(companion);
+            memoryService.markMentioned(memories);
+            memoryService.extractAsync(userId, reactSnippet, finalText);
+
+            // === v1 扩展：会话记忆 appendTurn（只记本轮新内容，旧段落不再重复进入上下文） ===
+            chatMemory.appendTurn(buf, reactSnippet, finalText);
+
+            // === v1 扩展：全链路日志 ===
+            DiaryChatLog logEntity = new DiaryChatLog();
+            logEntity.setUserId(userId);
+            logEntity.setSessionId(replySessionId);
+            logEntity.setTurnId(turnId);
+            logEntity.setTriggerType(param.getTriggerType() == null ? "save" : param.getTriggerType());
+            logEntity.setTriggerDetail(String.format("字数=%d,情绪得分=%.2f,意图=%s,开口意愿=%.2f,停顿权重=%.2f,轨迹权重=%.2f,必说=%s",
+                    draftSnippet.length(), emotion.getScore(), intent, readiness, pauseWeight, trajWeight, mustSpeak));
+            logEntity.setUserDraft(draftSnippet.length() > 2000 ? draftSnippet.substring(0, 2000) + "…" : draftSnippet);
+            logEntity.setTypingSignal(param.getTypingSignal() == null ? null : JSON.toJSONString(param.getTypingSignal()));
+            logEntity.setSystemPrompt(systemPrompt.length() > 4000 ? systemPrompt.toString().substring(0, 4000) + "…" : systemPrompt.toString());
+            logEntity.setModelRaw(full.length() > 2000 ? full.toString().substring(0, 2000) + "…" : full.toString());
+            logEntity.setFilteredResponse(finalText);
+            logEntity.setFilterReason(filterReason[0]);
+            logEntity.setPromptVersion(promptVersion == null ? null : promptVersion.getId());
+            logEntity.setEmotionScore(emotion.getScore());
+            logEntity.setEmotionType(emotion.getEmotionType());
+            logEntity.setEmotionScoreDetail(emotion.getEmotionScoreDetail());  // v2 新增：完整 JSON 落库
+            logEntity.setIntentType(intent);
+            logEntity.setFeatherTriggered(featherTriggered);
+            logEntity.setFirstDeltaMs(firstDeltaMsVal);
+            logEntity.setTotalMs((int)(System.currentTimeMillis() - t0));
+            chatLogService.write(logEntity);
+
+            // —— 收尾事件（sessionId/turnId 回传给前端，后续请求带回来） ——
+            try {
+                sseEvent(response, "done",
+                        "{\"emotion\":\"" + emotionOut[0] + "\",\"label\":\"" + emotionOut[0] + "\"" +
+                        ",\"len\":" + finalText.length() +
+                        ",\"sessionId\":\"" + replySessionId + "\",\"turnId\":" + turnId +
+                        ",\"firstDeltaMs\":" + firstDeltaMsVal +
+                        ",\"totalMs\":" + (System.currentTimeMillis() - t0) + "}");
+            } catch (java.io.IOException ignored) {}        } finally {
+            // 无论正常结束、503、客户端断线还是抛异常，这一轮都要收口。
+            // 不收口就永远是 LIVE 状态，客户端续读会一直等一个不会再有新帧的流。
+            sseReplayBuffer.finish(replayTurn);
         }
-
-        // 已发出的文本就是最终文本：用户所见 == 落库 == 下一轮上下文 == done.len
-        String finalText = emitted.toString();
-        if (finalText.isBlank()) finalText = "嗯，我在听～";
-        int firstDeltaMsVal = firstDeltaMs[0];
-
-        // —— v0：落库旧版 DiaryCompanion + 记忆维护 ——
-        DiaryCompanion companion = new DiaryCompanion();
-        companion.setUserId(userId);
-        companion.setSuggestion(finalText);
-        companion.setCreateDate(System.currentTimeMillis());
-        diaryCompanionMapper.insert(companion);
-        memoryService.markMentioned(memories);
-        memoryService.extractAsync(userId, reactSnippet, finalText);
-
-        // === v1 扩展：会话记忆 appendTurn（只记本轮新内容，旧段落不再重复进入上下文） ===
-        chatMemory.appendTurn(buf, reactSnippet, finalText);
-
-        // === v1 扩展：全链路日志 ===
-        DiaryChatLog logEntity = new DiaryChatLog();
-        logEntity.setUserId(userId);
-        logEntity.setSessionId(replySessionId);
-        logEntity.setTurnId(turnId);
-        logEntity.setTriggerType(param.getTriggerType() == null ? "save" : param.getTriggerType());
-        logEntity.setTriggerDetail(String.format("字数=%d,情绪得分=%.2f,意图=%s,开口意愿=%.2f,停顿权重=%.2f,轨迹权重=%.2f,必说=%s",
-                draftSnippet.length(), emotion.getScore(), intent, readiness, pauseWeight, trajWeight, mustSpeak));
-        logEntity.setUserDraft(draftSnippet.length() > 2000 ? draftSnippet.substring(0, 2000) + "…" : draftSnippet);
-        logEntity.setTypingSignal(param.getTypingSignal() == null ? null : JSON.toJSONString(param.getTypingSignal()));
-        logEntity.setSystemPrompt(systemPrompt.length() > 4000 ? systemPrompt.toString().substring(0, 4000) + "…" : systemPrompt.toString());
-        logEntity.setModelRaw(full.length() > 2000 ? full.toString().substring(0, 2000) + "…" : full.toString());
-        logEntity.setFilteredResponse(finalText);
-        logEntity.setFilterReason(filterReason[0]);
-        logEntity.setPromptVersion(promptVersion == null ? null : promptVersion.getId());
-        logEntity.setEmotionScore(emotion.getScore());
-        logEntity.setEmotionType(emotion.getEmotionType());
-        logEntity.setEmotionScoreDetail(emotion.getEmotionScoreDetail());  // v2 新增：完整 JSON 落库
-        logEntity.setIntentType(intent);
-        logEntity.setFeatherTriggered(featherTriggered);
-        logEntity.setFirstDeltaMs(firstDeltaMsVal);
-        logEntity.setTotalMs((int)(System.currentTimeMillis() - t0));
-        chatLogService.write(logEntity);
-
-        // —— 收尾事件（sessionId/turnId 回传给前端，后续请求带回来） ——
-        try {
-            sseEvent(response, "done",
-                    "{\"emotion\":\"" + emotionOut[0] + "\",\"label\":\"" + emotionOut[0] + "\"" +
-                    ",\"len\":" + finalText.length() +
-                    ",\"sessionId\":\"" + replySessionId + "\",\"turnId\":" + turnId +
-                    ",\"firstDeltaMs\":" + firstDeltaMsVal +
-                    ",\"totalMs\":" + (System.currentTimeMillis() - t0) + "}");
-        } catch (java.io.IOException ignored) {}
     }
 
     /**
@@ -1181,14 +1222,15 @@ public class DiaryServiceImpl implements DiaryService {
     }
 
     /** 逐句下发：首句前先发 emotion，并记录首字延迟 */
-    private void emitStreamDelta(jakarta.servlet.http.HttpServletResponse response, String text,
-                                 boolean[] emotionEmitted, String[] emotionOut, int[] firstDeltaMs, long t0)
+    private void emitStreamDelta(jakarta.servlet.http.HttpServletResponse response, SseReplayBuffer.Turn turn,
+                                 String text, boolean[] emotionEmitted, String[] emotionOut,
+                                 int[] firstDeltaMs, long t0)
             throws java.io.IOException {
         if (!emotionEmitted[0]) {
-            sseEvent(response, "emotion", emotionOut[0]);
+            sseEvent(response, turn, "emotion", emotionOut[0]);
             emotionEmitted[0] = true;
         }
-        sseEvent(response, "delta", text);
+        sseEvent(response, turn, "delta", text);
         if (firstDeltaMs[0] == 0) firstDeltaMs[0] = (int) (System.currentTimeMillis() - t0);
     }
 
@@ -1204,10 +1246,39 @@ public class DiaryServiceImpl implements DiaryService {
         }
     }
 
-    /** 写一个 SSE 事件帧：event: <name>\n[data: ...]\n\n。多行 data 自动按 \n 拆分，兼容 \r\n。 */
+    /** 写一个 SSE 事件帧（不记录，供无法续读的端点使用） */
     private void sseEvent(jakarta.servlet.http.HttpServletResponse response, String event, String data)
             throws java.io.IOException {
+        writeSseFrame(response, event, data, 0);
+    }
+
+    /**
+     * 带续读记录的事件帧。
+     *
+     * <p>顺序是<b>先记后写</b>：先在缓冲里分配 seq 落帧，再写网络。
+     * 写失败（客户端已断）时缓冲里会留下一帧客户端其实没收到的东西——
+     * 那正是续读要补的。反过来先写后记，断线那一刻的帧就永久丢了。
+     */
+    private void sseEvent(jakarta.servlet.http.HttpServletResponse response, SseReplayBuffer.Turn turn,
+                          String event, String data) throws java.io.IOException {
+        int seq = turn == null ? 0 : sseReplayBuffer.record(turn, event, data);
+        writeSseFrame(response, event, data, seq);
+    }
+
+    /**
+     * 写一个 SSE 事件帧：id: <seq>\nevent: <name>\n[data: ...]\n\n。多行 data 自动按 \n 拆分，兼容 \r\n。
+     *
+     * <p>id 行是 SSE 规范里的标准字段。前端是手写解析器（只读 event/data），
+     * 加上它不影响现有客户端；换成原生 EventSource 时浏览器会自动记住它。
+     */
+    private void writeSseFrame(jakarta.servlet.http.HttpServletResponse response, String event, String data, int seq)
+            throws java.io.IOException {
         java.io.PrintWriter w = response.getWriter();
+        if (seq > 0) {
+            w.write("id: ");
+            w.write(Integer.toString(seq));
+            w.write('\n');
+        }
         w.write("event: ");
         w.write(event);
         w.write('\n');

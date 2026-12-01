@@ -507,6 +507,14 @@ body::before {
 }
 .agent-step::before { content:'✦ '; color:rgba(196,148,58,.75); font-style:normal; }
 
+/* 降级告知：比步骤播报更轻，避免喧宾夺主，但必须可见——
+   静默降级会让用户以为 AI 已经尽力，拿着残缺答案去做决定 */
+.agent-notice {
+  color:rgba(58,46,42,.42);
+  font-size:11px;
+}
+.agent-notice::before { content:'· '; color:rgba(196,148,58,.5); }
+
 .polish-card {
   align-self:stretch;
   max-width:96%;

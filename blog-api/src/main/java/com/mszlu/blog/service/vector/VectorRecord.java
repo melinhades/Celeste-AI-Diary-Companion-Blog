@@ -30,6 +30,18 @@ public class VectorRecord {
 
     private Long createDate;
 
+    /**
+     * 分块元数据（只有分片类集合有值）。这里刻意存原始字段而不引用
+     * {@code service.ai.ChunkMeta}：vector 包是底层传输层，不该反过来依赖业务层。
+     */
+    private String headingPath;
+
+    private String contentHash;
+
+    private Integer tokenCount;
+
+    private Integer seqInDoc;
+
     private float[] embedding;
 
     /** 记忆向量：更新已有记录的 embedding 列 */
@@ -46,6 +58,23 @@ public class VectorRecord {
     public static VectorRecord forChunk(VectorCollection collection, String userId, String source,
                                         String refId, String title, String content,
                                         Long createDate, float[] embedding) {
+        return forChunk(collection, userId, source, refId, title, content, createDate, embedding,
+                null, null, null, null);
+    }
+
+    /**
+     * 带分块元数据的重载。
+     *
+     * @param headingPath  章节路径，无层级结构传 null
+     * @param contentHash  送去嵌入的文本指纹
+     * @param tokenCount   分片 token 估算
+     * @param seqInDoc     原文内段序，0 起
+     */
+    public static VectorRecord forChunk(VectorCollection collection, String userId, String source,
+                                        String refId, String title, String content,
+                                        Long createDate, float[] embedding,
+                                        String headingPath, String contentHash,
+                                        Integer tokenCount, Integer seqInDoc) {
         VectorRecord record = new VectorRecord();
         record.collection = collection;
         record.userId = userId;
@@ -55,6 +84,10 @@ public class VectorRecord {
         record.content = content;
         record.createDate = createDate;
         record.embedding = embedding;
+        record.headingPath = headingPath;
+        record.contentHash = contentHash;
+        record.tokenCount = tokenCount;
+        record.seqInDoc = seqInDoc;
         return record;
     }
 }

@@ -107,6 +107,14 @@ public class RoundtableEngine {
     private static final int COMPLETE_AVG_THRESHOLD = 80;
     /** 硬上限发言条数（防烧 token） */
     private static final int MAX_SPEECHES = 120;
+    /**
+     * 整场会议的墙钟硬上限（毫秒）。
+     *
+     * <p>MAX_SPEECHES 管"最多跑多少条"，它管"最多跑多久"——两个维度不能互相替代：
+     * 上游变慢时 120 条发言可以被拉到一小时以上，而每条间隔都在烧 token 和用户耐心。
+     * 步数上限对此无能为力，因为它只数次数，不数时间。
+     */
+    private static final long MEETING_DEADLINE_MS = 20 * 60 * 1000L;
     /** 插话门控标记：候选角色对刚才的观点不反对时输出此标记，本轮不插话（等别人说完） */
     private static final String INTERJECT_PASS = "[PASS]";
     /** 滑动窗口外每新增 N 条未摘要发言，触发一次增量滚动摘要 */
@@ -179,7 +187,9 @@ public class RoundtableEngine {
                 int speechCount = session.getSpeechCount();
                 int round = 0;
                 int consecutiveFailures = 0;
-                while (!session.isStopRequested() && session.isOwnerConnected() && speechCount < MAX_SPEECHES) {
+                long meetingStartedAt = System.currentTimeMillis();
+                while (!session.isStopRequested() && session.isOwnerConnected() && speechCount < MAX_SPEECHES
+                        && System.currentTimeMillis() - meetingStartedAt < MEETING_DEADLINE_MS) {
                     round++;
 
                     // 处理人类插话
@@ -276,6 +286,14 @@ public class RoundtableEngine {
                     Thread.sleep(SPEECH_INTERVAL_MS);
                 }
                 session.setRounds(round);
+
+                // 墙钟触发时必须告知：静默收尾会让用户以为讨论"自然结束"了，
+                // 实际上是时间到了——这两种情况对议题的结论可信度完全不同。
+                if (System.currentTimeMillis() - meetingStartedAt >= MEETING_DEADLINE_MS) {
+                    log.warn("圆桌会议达到墙钟上限 {}ms，提前收尾 sessionId={}, rounds={}",
+                            MEETING_DEADLINE_MS, session.getId(), round);
+                    broadcast(session, "notice", mapOf("text", "这场聊得有点久了，我先按目前讨论到的收个尾"));
+                }
 
                 drainInterjections(session);
 

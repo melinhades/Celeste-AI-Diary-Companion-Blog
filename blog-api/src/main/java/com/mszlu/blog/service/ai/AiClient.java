@@ -276,6 +276,10 @@ public class AiClient {
     @Autowired(required = false)
     private AiTraceRecorder aiTraceRecorder;
 
+    /** Prompt 评测记录：默认关闭（ai.eval.dir 为空），只写文件，失败不影响业务 */
+    @Autowired(required = false)
+    private PromptEvalRecorder promptEvalRecorder;
+
     /**
      * 对指定用户是否有可用 Key（用户自定义 or 系统默认）
      */
@@ -593,21 +597,28 @@ public class AiClient {
         long startedAt = System.currentTimeMillis();
         String output = null;
         Throwable error = null;
+        // usage 由 executeChat 解析上游响应后回填；拿不到就是 null（未知 ≠ 零消耗）
+        PromptEvalRecorder.Usage usage = new PromptEvalRecorder.Usage();
         try {
-            output = executeChat(messages, jsonMode, model, userId, maxTokens);
+            output = executeChat(messages, jsonMode, model, userId, maxTokens, usage);
             return output;
         } catch (RuntimeException e) {
             error = e;
             throw e;
         } finally {
             if (aiTraceRecorder != null) {
-                aiTraceRecorder.llm(messages, output, model, startedAt, error, null, null);
+                aiTraceRecorder.llm(messages, output, model, startedAt, error,
+                        usage.promptTokens(), usage.completionTokens());
+            }
+            if (promptEvalRecorder != null) {
+                promptEvalRecorder.llm(messages, model, jsonMode, false, maxTokens,
+                        System.currentTimeMillis() - startedAt, usage, output, error, circuitState());
             }
         }
     }
 
     private String executeChat(List<AiMessage> messages, boolean jsonMode, String model, String userId,
-                               int maxTokens) {
+                               int maxTokens, PromptEvalRecorder.Usage usage) {
         // 快模型独立路由：仅当本次 model 命中 ai.fast-model 且配置了 ai.fast-base-url 时生效
         boolean fastRoute = fastBaseUrl != null && !fastBaseUrl.trim().isEmpty()
                 && model != null && model.equals(fastModel);
@@ -677,7 +688,7 @@ public class AiClient {
                 }
 
                 JSONObject json = JSON.parseObject(responseBody);
-                recordUsage(json);
+                recordUsage(json, usage);
                 if (json.containsKey("error")) {
                     log.warn("AI 返回错误: {}", json.getString("error"));
                     onFailure();
@@ -750,6 +761,11 @@ public class AiClient {
         } finally {
             if (aiTraceRecorder != null) {
                 aiTraceRecorder.llm(messages, output, model, startedAt, error, null, null);
+            }
+            if (promptEvalRecorder != null) {
+                // 流式响应默认不带 usage，这里传 null：记录里显示"未知"，不要伪装成 0 消耗
+                promptEvalRecorder.llm(messages, model, false, true, 0,
+                        System.currentTimeMillis() - startedAt, null, output, error, circuitState());
             }
         }
     }
@@ -843,13 +859,17 @@ public class AiClient {
     }
 
     /** 把上游返回的 token 用量回填到当前追踪链路 */
-    private void recordUsage(JSONObject json) {
+    private void recordUsage(JSONObject json, PromptEvalRecorder.Usage usage) {
         try {
-            if (aiTraceRecorder == null || json == null) return;
-            JSONObject usage = json.getJSONObject("usage");
+            JSONObject u = json == null ? null : json.getJSONObject("usage");
+            if (u == null) return;
+            Integer promptTokens = u.getInteger("prompt_tokens");
+            Integer completionTokens = u.getInteger("completion_tokens");
             if (usage != null) {
-                aiTraceRecorder.noteUsage(usage.getInteger("prompt_tokens"),
-                        usage.getInteger("completion_tokens"));
+                usage.fill(promptTokens, completionTokens);
+            }
+            if (aiTraceRecorder != null) {
+                aiTraceRecorder.noteUsage(promptTokens, completionTokens);
             }
         } catch (Exception e) {
             // 用量解析失败不影响对话

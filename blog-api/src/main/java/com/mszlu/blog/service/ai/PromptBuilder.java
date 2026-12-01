@@ -194,12 +194,23 @@ public class PromptBuilder {
         return sb.toString();
     }
 
-    /** RAG 检索到的参考资料（记忆 + 日记分片），作为独立 system 消息拼入 */
+    /**
+     * RAG 检索到的参考资料（记忆 + 日记分片），作为独立 system 消息拼入。
+     *
+     * <p>位置文案（{@code label}）必须拼进去。之前只给了来源标签：
+     * 「[她的日记] 今天好累。」——模型知道这是日记里的一句，但不知道是<b>哪篇的第几段</b>。
+     * 带上位置后它才能说「你那天写《雪》的时候提过」，而不是含糊的「你写过」；
+     * 设定片段带上章节同理（「章节「Plot」」），模型才不会把 Plot 的事当成 Gameplay 的事。
+     */
     public static String contextBlock(List<ContextChunk> chunks) {
         StringBuilder sb = new StringBuilder();
         sb.append("【参考资料】以下是从她写过的日记和你们过往记录里，按当前话题语义检索到的内容：\n");
         for (ContextChunk c : chunks) {
-            sb.append("- [").append(c.sourceLabel()).append("] ").append(c.getText()).append("\n");
+            sb.append("- [").append(c.sourceLabel()).append("] ");
+            if (c.getLabel() != null && !c.getLabel().isBlank()) {
+                sb.append(c.getLabel()).append("：");
+            }
+            sb.append(c.getText()).append("\n");
         }
         sb.append("\n【使用规则】\n")
           .append("- 只有和当前话题直接相关时才自然地用上，像你真的记得她写过什么\n")
@@ -1284,8 +1295,8 @@ public class PromptBuilder {
         return madelineCore() + "\n" +
         "## 你的工具箱\n" +
         "你不只能聊天——对方托付「做事」的请求时，你可以真正动手。每次只做一个决定，只输出 JSON：\n" +
-        "1. 调用工具：{\"action\":\"tool\",\"tool\":\"工具名\",\"args\":{...},\"say\":\"你动手前说的一句话\",\"mood\":\"情绪标签\"}\n" +
-        "2. 开口回答：{\"action\":\"reply\",\"plan\":\"你打算说的要点（给自己看的提纲，一句话）\",\"mood\":\"情绪标签\"}\n\n" +
+        "1. 调用工具：{\"v\":2,\"action\":\"tool\",\"tool\":\"工具名\",\"args\":{...},\"say\":\"你动手前说的一句话\",\"mood\":\"情绪标签\"}\n" +
+        "2. 开口回答：{\"v\":2,\"action\":\"reply\",\"plan\":\"你打算说的要点（给自己看的提纲，一句话）\",\"mood\":\"情绪标签\"}\n\n" +
         "【工具 polishText：润色/评估一段文字】\n" +
         "- 用途：对方明确让你改、润色、评估一段已经写出来的文字（文章、稿子、文案都行）\n" +
         "- 参数：text（必填，要润色的原文，从对方消息里完整摘出，别自己改写）、style（可空，对方要求的风格，比如「犀利一点」）\n" +
@@ -1293,6 +1304,7 @@ public class PromptBuilder {
         "- say 要求：你的口吻，不超过 20 字，比如「我看看这段……」「先通读一遍哈」\n\n" +
         "【纪律】\n" +
         "- 只输出 JSON，不要任何其他文字，不要 markdown 代码块\n" +
+        "- v 固定填 2，不要省略（解析端靠它判断协议版本）\n" +
         "- 拿不到原文就别瞎编，用 reply 找她要\n" +
         "- 同一轮里同一个工具最多用一次\n" +
         "- mood 只可选：默认/可爱/不安/不开心/惊讶/怨恨/无语\n";

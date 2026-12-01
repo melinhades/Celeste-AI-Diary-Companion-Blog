@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.mszlu.blog.dao.mapper.DocumentChunkMapper;
 import com.mszlu.blog.dao.pojo.DocumentChunk;
 import com.mszlu.blog.service.ai.AiClient;
+import com.mszlu.blog.service.ai.ChunkMeta;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.CommandLineRunner;
@@ -43,6 +44,8 @@ public class LoreIngest implements CommandLineRunner {
 
     private static final Pattern TITLE_LINE = Pattern.compile("^#\\s+(.+)$");
     private static final Pattern REFID_LINE = Pattern.compile("^>\\s*refId:\\s*(\\S+)\\s*$");
+    /** 二级及以下标题：只用来分节，一级标题是文档标题本身，已在元数据阶段消费掉 */
+    private static final Pattern HEADING_LINE = Pattern.compile("^#{2,6}\\s+(.+)$");
 
     /** 单片最短/最长字数 */
     private static final int PIECE_MIN = 60;
@@ -147,7 +150,7 @@ public class LoreIngest implements CommandLineRunner {
         for (int j = i; j < lines.size(); j++) {
             body.append(lines.get(j)).append('\n');
         }
-        List<String> pieces = splitPieces(body.toString());
+        List<ChunkMeta> pieces = splitWithHeadings(body.toString(), title);
         if (pieces.isEmpty()) {
             log.warn("[{}] 正文为空", res.getFilename());
             return -1;
@@ -163,10 +166,10 @@ public class LoreIngest implements CommandLineRunner {
         // 插新
         int inserted = 0;
         long now = System.currentTimeMillis();
-        for (String piece : pieces) {
-            String fullForEmbed = title + ": " + piece;
-            float[] vec = aiClient.embed(fullForEmbed);
+        for (ChunkMeta meta : pieces) {
+            float[] vec = aiClient.embed(meta.embedText());
             if (vec == null) {
+                String piece = meta.content();
                 log.warn("向量化为空，跳过该片：{}", piece.substring(0, Math.min(40, piece.length())));
                 continue;
             }
@@ -175,13 +178,64 @@ public class LoreIngest implements CommandLineRunner {
             c.setSource("lore");
             c.setRefId(refId);
             c.setTitle(title);
-            c.setContent(piece);
+            c.setContent(meta.content());
+            c.setHeadingPath(meta.headingPath());
+            c.setContentHash(meta.contentHash());
+            c.setTokenCount(meta.tokenCount());
+            c.setSeqInDoc(meta.seqInDoc());
             c.setEmbedding(JSON.toJSONString(vec));
             c.setCreateDate(now);
             chunkMapper.insert(c);
             inserted++;
         }
         return inserted;
+    }
+
+    /**
+     * 先按 <b>二级及以下标题</b> 分节，再在节内按段落/句子切片。
+     *
+     * <p>这么切有两个理由，都不是「看起来更规整」：
+     *
+     * <ol>
+     *   <li>标题行原先会被当成正文混进分片（一片开头直接是「## Gameplay」），
+     *       既浪费 token 又让向量被 markdown 符号污染；</li>
+     *   <li>跨章节合并会把「Plot 的结尾」和「Gameplay 的开头」拼成一片，
+     *       检索命中后模型看到的是两段不相干的内容。按节切开，片内语义是同质的。</li>
+     * </ol>
+     *
+     * <p>代价是片数会略增（每节至少一片，节末尾可能偏短）。设定类文本本来就不长，
+     * 这个代价换来的是召回片段可读性，值得。
+     */
+    private List<ChunkMeta> splitWithHeadings(String body, String docTitle) {
+        List<String[]> sections = new ArrayList<>();
+        String current = null;
+        StringBuilder buf = new StringBuilder();
+        for (String line : body.split("\n", -1)) {
+            Matcher hm = HEADING_LINE.matcher(line.trim());
+            if (hm.matches()) {
+                if (buf.length() > 0) {
+                    sections.add(new String[]{current, buf.toString()});
+                    buf.setLength(0);
+                }
+                current = hm.group(2).trim();
+            } else {
+                buf.append(line).append('\n');
+            }
+        }
+        if (buf.length() > 0) {
+            sections.add(new String[]{current, buf.toString()});
+        }
+
+        List<ChunkMeta> out = new ArrayList<>();
+        int seq = 0;
+        for (String[] section : sections) {
+            for (String piece : splitPieces(section[1])) {
+                // 嵌入文本仍是「文档标题: 正文」，与线上已入库的分片保持一致，
+                // 否则一次改动会让全部旧向量的语义空间和新的不可比
+                out.add(ChunkMeta.of(piece, docTitle + ": " + piece, section[0], seq++));
+            }
+        }
+        return out;
     }
 
     /**

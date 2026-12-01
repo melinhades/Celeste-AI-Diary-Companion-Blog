@@ -203,6 +203,12 @@ public class MysqlVectorStore implements VectorStore {
         chunk.setContent(record.getContent());
         chunk.setEmbedding(JSON.toJSONString(record.getEmbedding()));
         chunk.setCreateDate(record.getCreateDate());
+        // 分块元数据：召回时要靠 tokenCount 按预算拼上下文、靠 seqInDoc 告诉模型「第几段」，
+        // 靠 headingPath 让 lore 的设定片段带上章节归属
+        chunk.setHeadingPath(record.getHeadingPath());
+        chunk.setContentHash(record.getContentHash());
+        chunk.setTokenCount(record.getTokenCount());
+        chunk.setSeqInDoc(record.getSeqInDoc());
         chunkMapper.insert(chunk);
         // 主键由 MyBatis-Plus 的 ASSIGN_ID 在 insert 时生成，必须回填给 record，
         // 否则索引层（Milvus）拿不到 id，写进去的向量无法回表。

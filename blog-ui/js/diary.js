@@ -1069,6 +1069,8 @@
         const reader = resp.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let raw = '', emotion = '默认', streamer = null, polishData = null, serverError = false;
+        // 服务端刹车（墙钟/预算/空转）触发时的降级告知，流式结束后作为小字附在消息末尾
+        let degradeNote = '';
         // AI 句内情绪标记剥离器：delta 进去，纯文本 + 切换点出来（跨分块安全）
         const moodFeeder = window.MadelineMood ? MadelineMood.feeder() : null;
         let frameBuf = '';
@@ -1110,6 +1112,9 @@
                     if (moods && moods.length) streamer.queueMoods(moods);
                 } else if (event === 'result') {
                     try { polishData = JSON.parse(data); } catch (e) { /* 卡片数据坏了就不要卡片 */ }
+                } else if (event === 'notice') {
+                    // 服务端降级告知：静默降级会让用户拿着不完整的答案去做决定
+                    try { degradeNote = (JSON.parse(data).text || '').trim(); } catch (e) { degradeNote = ''; }
                 } else if (event === 'error') {
                     serverError = true;
                 }
@@ -1138,6 +1143,17 @@
             pushChatLog('assistant', fullText, emotion);
             if (!isRepeatedSpeech(fullText)) rememberSpeech(fullText);
         }
+        // 提示不写入 chatLog：它是这次请求的状态说明，不该进历史记录被反复加载
+        if (degradeNote) showAgentNotice(degradeNote);
+    }
+
+    /** 降级告知：一行小字，不打断对话，但让用户知道"这次答得不全"而不是"系统坏了" */
+    function showAgentNotice(text) {
+        const row = document.createElement('div');
+        row.className = 'agent-step agent-notice';
+        row.textContent = text;
+        chatMessages.appendChild(row);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
     }
 
     async function sendChatMessage() {

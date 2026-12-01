@@ -46,6 +46,28 @@ public class DiaryController {
         diaryService.companionStream(param, response);
     }
 
+    /**
+     * 断流续读：网络抖动后客户端带着 afterSeq 回来，只补它没收到的那部分。
+     *
+     * <p>用 GET 而不是 POST：它不产生新内容、可以重复调用，而且换成原生 EventSource 时
+     * 浏览器自动重连只会发 GET。
+     *
+     * <p>拿不到当前用户直接 401，不返回 Result：这是 SSE 端点，
+     * 返回 JSON 会让只认 text/event-stream 的客户端触发 406（同 RoundtableController 的坑）。
+     */
+    @GetMapping("companion/stream/replay")
+    public void companionReplay(@RequestParam String sessionId,
+                                @RequestParam(required = false) Integer turnId,
+                                @RequestParam(defaultValue = "0") int afterSeq,
+                                jakarta.servlet.http.HttpServletResponse response) {
+        SysUser me = UserThreadLocal.get();
+        if (me == null) {
+            response.setStatus(401);
+            return;
+        }
+        diaryService.companionReplay(String.valueOf(me.getId()), sessionId, turnId, afterSeq, response);
+    }
+
     /** 获取日记列表（真分页）；type=day 普通日记 / type=dream 梦境日记，不传则全部 */
     @GetMapping("list")
     public Result list(@RequestParam(defaultValue = "1") int page,

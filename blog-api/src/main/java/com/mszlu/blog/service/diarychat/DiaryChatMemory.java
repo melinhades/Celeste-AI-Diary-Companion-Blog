@@ -5,11 +5,13 @@ import com.mszlu.blog.dao.pojo.DiaryChatSession;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.mszlu.blog.service.ai.AiClient;
 import com.mszlu.blog.service.ai.AiMessage;
+import com.mszlu.blog.service.ai.PromptBudget;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
@@ -55,6 +57,19 @@ public class DiaryChatMemory {
     private static final int SESSION_EXPIRE_MIN = 30;
 
     private final ConcurrentMap<String, ConcurrentMap<String, SessionBuffer>> sessions = new ConcurrentHashMap<>();
+
+    /**
+     * 单次请求的上下文 token 上限。
+     *
+     * <p>定 12000 的依据：这份 system prompt 由 madelineCore + {@code diaryCompanion} 拼成，
+     * 实测 4000-6000 字符（约 4-6k token），再加 5 轮历史和当前消息，正常态在 6k token 上下。
+     * 留 2 倍余量，正常对话永远碰不到；而"粘了一整篇长日记"这种输入会立刻撞线并留下 WARN。
+     *
+     * <p>没有定得更小，是因为首条 system 是不可裁的：预算若接近 system prompt 本身的大小，
+     * 每轮都会标记 overBudget 却一条也裁不掉——那只会把日志刷满，不解决任何问题。
+     */
+    @Value("${ai.context.budget-tokens:12000}")
+    private int contextBudgetTokens;
 
     @Autowired private DiaryChatSessionMapper sessionMapper;
     @Autowired private AiClient aiClient;
@@ -112,7 +127,23 @@ public class DiaryChatMemory {
 
         for (AiMessage m : buf.turns) messages.add(m);
         messages.add(currentUserMessage);
-        return messages;
+
+        // 「最多 5 轮」是按条数粗筛，挡不住单条超长的输入（比如把整篇日记粘进来当 delta）。
+        // 这里再套一层 token 账本：超了从最旧的历史开始丢，并且明确告诉模型"这是节选"。
+        // 注意只能裁中间的历史——首条 system（人设 + 当前输入）和末条（当前消息）都受保护，
+        // 所以如果 input 本身就超大，账本不会硬裁，只会把 overBudget 标出来。
+        PromptBudget.Result budgeted = PromptBudget.fit(messages, contextBudgetTokens);
+        if (budgeted.overBudget()) {
+            // 不在这儿改变用户可见行为：截断输入还是拒绝本轮，属于产品决定。
+            // 这里只如实留证据，让线上日志告诉我们这件事到底发生多少次、发生在谁身上。
+            log.warn("上下文超出预算且无法裁剪 sessionId={} before={} after={} budget={} chars={}",
+                    buf.sessionId, budgeted.beforeTokens(), budgeted.afterTokens(),
+                    contextBudgetTokens, systemPrompt.getContent() == null ? 0 : systemPrompt.getContent().length());
+        } else if (budgeted.trimmed()) {
+            log.info("上下文已裁剪 sessionId={} 丢弃 {} 条历史 {} -> {} token",
+                    buf.sessionId, budgeted.droppedMessages(), budgeted.beforeTokens(), budgeted.afterTokens());
+        }
+        return budgeted.messages();
     }
 
     // ========================= 内部实现 =========================
