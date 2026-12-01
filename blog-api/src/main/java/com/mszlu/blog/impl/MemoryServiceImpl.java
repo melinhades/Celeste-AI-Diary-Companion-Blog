@@ -352,7 +352,8 @@ public class MemoryServiceImpl implements MemoryService {
                 if (vec != null) memory.setEmbedding(JSON.toJSONString(vec));
                 memoryMapper.insert(memory);
             }
-            vectorStore.invalidate(userId);  // P1：新记忆入库后清缓存
+            // 这里不整片失效：新记忆是新 id，缓存里本来就没有它。
+            // 摘整片只会让下一轮检索把上千行向量重新解析（400ms+），却什么都换不到。
         } catch (Exception e) {
             // 记忆提取失败只记日志，绝不影响主流程
             log.error("{}记忆提取失败, userId={}", source, userId, e);
@@ -362,16 +363,15 @@ public class MemoryServiceImpl implements MemoryService {
     @Override
     public void markMentioned(List<Memory> memories) {
         long now = System.currentTimeMillis();
-        String uid = null;
         for (Memory m : memories) {
-            if (uid == null) uid = m.getUserId();
             Memory update = new Memory();
             update.setLastMentionedTime(now);
             LambdaQueryWrapper<Memory> wrapper = new LambdaQueryWrapper<>();
             wrapper.eq(Memory::getId, m.getId());
             memoryMapper.update(update, wrapper);
         }
-        if (uid != null) vectorStore.invalidate(uid);  // P1：时间戳变了，时间衰减要重算
+        // 只改了 lastMentionedTime，向量一个 bit 没动。时间衰减是拿每次查出来的行现算的，
+        // 缓存里存的只是向量本身——所以这里没有需要失效的东西。
     }
 
     @Override
@@ -393,7 +393,7 @@ public class MemoryServiceImpl implements MemoryService {
         wrapper.eq(Memory::getId, memoryId);
         wrapper.eq(Memory::getUserId, user.getId()); // 防越权
         memoryMapper.update(update, wrapper);
-        vectorStore.invalidate(user.getId());  // P1：状态变了，重查
+        // status 是展示/过滤字段，检索侧的相似度只看向量；向量没变就不动缓存
         return Result.success(null);
     }
 
@@ -411,7 +411,7 @@ public class MemoryServiceImpl implements MemoryService {
                 done++;
             }
         }
-        vectorStore.invalidate(user.getId());  // P1：embedding 全量刷新后清缓存
+        // 每条 upsert 内部已经按 recordId 精确摘掉了自己那条，不用再整片清
         return Result.success(done);
     }
 
@@ -503,7 +503,8 @@ public class MemoryServiceImpl implements MemoryService {
             failed = true;
             log.error("日记分片失败, diaryId={}", diaryId, e);
         } finally {
-            vectorStore.invalidate(userId);  // P1：日记分片重存后清缓存
+            // 分片是「先删这篇旧分片、再插入新 id」，旧 id 不会再被查到、新 id 天然 miss，
+            // 所以缓存不需要任何动作；这里以前整片清，等于每存一次日记就让下轮对话多付 400ms。
             if (traceOwner) {
                 aiTraceRecorder.end(!failed, null);
             }
@@ -517,7 +518,8 @@ public class MemoryServiceImpl implements MemoryService {
             vectorStore.delete(VectorCollection.DIARY, userId, diaryId);
             DELETED_DIARIES.add(diaryId);
         }
-        vectorStore.invalidate(userId);  // P1：分片删除后清缓存
+        // 行已经删了，缓存里那几个 id 再也不会被查到（检索是按库里查出的行去取向量），
+        // 留着只是占点内存，等 TTL 自然过期即可
     }
 
     /**

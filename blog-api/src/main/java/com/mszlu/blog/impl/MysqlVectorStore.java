@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 向量存储的 MySQL 实现：向量以 JSON 数组字符串存在 TEXT 列，检索时全量取数 + 内存余弦。
@@ -39,8 +40,19 @@ public class MysqlVectorStore implements VectorStore {
      */
     private final ConcurrentHashMap<String, CacheBucket> VEC_CACHE = new ConcurrentHashMap<>();
 
-    /** 缓存 TTL：10 分钟（从整片缓存创建时算起，超时后整片丢弃并重新解析） */
-    private static final long CACHE_TTL_MS = 10 * 60 * 1000L;
+    /**
+     * 缓存 TTL：30 分钟（从整片缓存创建时算起，超时后整片丢弃并重新解析）。
+     * <p>
+     * 原值 10 分钟太短：一次全量重解析要 400ms 以上（上千行 × 1024 维 JSON），
+     * 而向量的「语义」几乎不会变——分片内容变了是新 id 新行，记忆向量只在
+     * reindex 时更新（那条路径会精确摘掉自己）。所以让它多活 20 分钟，
+     * 换的是几乎每轮对话都命中缓存。
+     */
+    private static final long CACHE_TTL_MS = 30 * 60 * 1000L;
+
+    /** 缓存命中/未命中计数：只用于排障与测试断言，不参与检索逻辑 */
+    private final AtomicLong cacheHit = new AtomicLong();
+    private final AtomicLong cacheMiss = new AtomicLong();
 
     /** 单个用户的向量缓存片：一份向量表 + 这片缓存的创建时间 */
     private static final class CacheBucket {
@@ -84,6 +96,24 @@ public class MysqlVectorStore implements VectorStore {
         if (query == null || query.getQueryVector() == null) {
             return new ArrayList<>();
         }
+        long hitBefore = cacheHit.get();
+        long missBefore = cacheMiss.get();
+        try {
+            return doSearch(query);
+        } finally {
+            // 只在 DEBUG 下打：这是排障用的归因信息（缓存到底有没有在起作用），不该进生产日志
+            if (log.isDebugEnabled()) {
+                long hit = cacheHit.get() - hitBefore;
+                long miss = cacheMiss.get() - missBefore;
+                if (hit + miss > 0) {
+                    log.debug("[向量缓存] 本次命中 {}/{}，累计命中率 {}%",
+                            hit, hit + miss, hitRatePercent());
+                }
+            }
+        }
+    }
+
+    private List<VectorHit> doSearch(VectorQuery query) {
         List<VectorHit> hits;
         VectorCollection collection = query.getCollection();
         if (collection == VectorCollection.MEMORY) {
@@ -191,6 +221,9 @@ public class MysqlVectorStore implements VectorStore {
             LambdaQueryWrapper<Memory> wrapper = new LambdaQueryWrapper<>();
             wrapper.eq(Memory::getId, record.getId());
             memoryMapper.update(update, wrapper);
+            // 同一 id 换了新向量（reindex）：缓存里那条已经不对了。只摘这一条，
+            // 不用整片失效——整片会让下一次检索把上千行全部重解析。
+            invalidate(record.getUserId(), record.getId());
             return;
         }
         // 分片类集合：一条记录即一条 DocumentChunk
@@ -213,6 +246,8 @@ public class MysqlVectorStore implements VectorStore {
         // 主键由 MyBatis-Plus 的 ASSIGN_ID 在 insert 时生成，必须回填给 record，
         // 否则索引层（Milvus）拿不到 id，写进去的向量无法回表。
         record.setId(chunk.getId());
+        // 回填/重跑回填可能带着已有 id 覆盖写入，此时缓存里那条要摘掉（新 id 则本来就 miss）
+        invalidate(record.getUserId(), chunk.getId());
     }
 
     @Override
@@ -251,8 +286,23 @@ public class MysqlVectorStore implements VectorStore {
 
     @Override
     public void invalidate(String userId) {
-        if (userId != null) {
-            VEC_CACHE.remove(userId);
+        // 不再对 null 直接 return：null 代表 lore 集合，cacheKeyOf 会映射到 "__lore__"
+        VEC_CACHE.remove(cacheKeyOf(userId));
+    }
+
+    /**
+     * 精确摘掉一条：只影响这一个 id，其余向量继续命中。
+     * <p>
+     * 缓存片不存在时什么都不做——不为一条失效去建一片空缓存。
+     */
+    @Override
+    public void invalidate(String userId, String recordId) {
+        if (recordId == null) {
+            return;
+        }
+        CacheBucket bucket = VEC_CACHE.get(cacheKeyOf(userId));
+        if (bucket != null) {
+            bucket.vectors.remove(recordId);
         }
     }
 
@@ -287,7 +337,7 @@ public class MysqlVectorStore implements VectorStore {
      * lore 公共知识库用固定 key "__lore__"，同样按 TTL 整片刷新。
      */
     private float[] cachedVec(String userId, String recordId, String json) {
-        String cacheKey = (userId == null || userId.isEmpty()) ? "__lore__" : userId;
+        String cacheKey = cacheKeyOf(userId);
         long nowMs = System.currentTimeMillis();
         CacheBucket bucket = VEC_CACHE.get(cacheKey);
         if (bucket != null) {
@@ -298,6 +348,7 @@ public class MysqlVectorStore implements VectorStore {
             } else {
                 float[] hit = bucket.vectors.get(recordId);
                 if (hit != null) {
+                    cacheHit.incrementAndGet();
                     return hit;
                 }
             }
@@ -306,8 +357,27 @@ public class MysqlVectorStore implements VectorStore {
         if (parsed != null) {
             CacheBucket target = VEC_CACHE.computeIfAbsent(cacheKey, k -> new CacheBucket());
             target.vectors.put(recordId, parsed);
+            cacheMiss.incrementAndGet();
         }
         return parsed;
+    }
+
+    /** lore 的 userId 是 null，缓存片用固定 key 归类 */
+    private static String cacheKeyOf(String userId) {
+        return (userId == null || userId.isEmpty()) ? "__lore__" : userId;
+    }
+
+    /** 累计命中率（百分比，无数据时返回 0）：排障用，说明「缓存真在起作用」还是「每次都在重解析」 */
+    long hitRatePercent() {
+        long hit = cacheHit.get();
+        long miss = cacheMiss.get();
+        long total = hit + miss;
+        return total == 0 ? 0 : hit * 100 / total;
+    }
+
+    /** 测试与排障用：{命中, 未命中}。生产路径不读它，避免把打点耦合进检索逻辑 */
+    long[] cacheStats() {
+        return new long[]{cacheHit.get(), cacheMiss.get()};
     }
 
     /** 时间衰减 / 重要性融合 / 余弦统一在 RetrievalScorer，离线调参用同一套公式 */

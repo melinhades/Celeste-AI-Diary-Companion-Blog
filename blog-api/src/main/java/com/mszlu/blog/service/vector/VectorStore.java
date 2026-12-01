@@ -46,6 +46,22 @@ public interface VectorStore {
     /** 清理实现内部的检索缓存；无缓存实现可为空 */
     void invalidate(String userId);
 
+    /**
+     * 只失效单条记录的缓存。
+     * <p>
+     * 为什么需要它：整片失效会让下一次检索把该用户的全部向量重新解析一遍
+     * （1024 维 JSON，上千行实测 400ms 以上），而绝大多数写入只动一两行。
+     * 只摘一条，其余全部保留命中，冷启动成本就从「每次写都付」变成「只付一次」。
+     * <p>
+     * 默认退化成整片失效，语义上永远安全；有缓存的实现应覆盖成 O(1) 的单条删除。
+     *
+     * @param userId   用户 ID；LORE 集合传 null
+     * @param recordId 记录 ID
+     */
+    default void invalidate(String userId, String recordId) {
+        invalidate(userId);
+    }
+
     /** 健康检查：底层存储可用返回 true */
     boolean healthy();
 }

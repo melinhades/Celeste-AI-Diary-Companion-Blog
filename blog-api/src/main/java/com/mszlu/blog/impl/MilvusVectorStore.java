@@ -188,6 +188,15 @@ public class MilvusVectorStore implements VectorStore {
         relational.invalidate(userId);
     }
 
+    /**
+     * 单条失效同样透给 MySQL 实现：召回抽稀时仍会回表补全内容，
+     * 那条路径用的是关系库的向量缓存，不是 Milvus 的索引。
+     */
+    @Override
+    public void invalidate(String userId, String recordId) {
+        relational.invalidate(userId, recordId);
+    }
+
     @Override
     public boolean healthy() {
         if (!isDegraded()) {
