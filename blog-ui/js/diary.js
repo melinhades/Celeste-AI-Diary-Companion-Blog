@@ -195,7 +195,7 @@
         };
         renderCoverStamps();
         coverEl.addEventListener('click', () => {
-            if (bookCur === 0) { jpPlay('forward'); bookGoto(1); }
+            if (bookCur === 0) { bookGoto(1); }
         });
     }
     // 底部圆点旁的白色"下一页"箭头（游戏同款）
@@ -206,7 +206,7 @@
     dotNextImg.src = 'Atlases/Journal/poemArrow.png';
     dotNextImg.alt = '下一页';
     dotNext.appendChild(dotNextImg);
-    dotNext.addEventListener('click', () => { jpPlay('forward'); bookGoto((bookCur + 1) % pageEls.length); });
+    dotNext.addEventListener('click', () => bookGoto((bookCur + 1) % pageEls.length));
     dotsBox.appendChild(dotNext);
     // ===== 书本尺寸：高度占满屏幕大半，紧挨左侧 =====
     const fitImg = pageEls[0] && pageEls[0].querySelector('img');
@@ -215,38 +215,135 @@
         const h = (window.innerHeight - 60) * 0.88;
         const w = Math.min(window.innerWidth * 0.86, h * fitImg.naturalWidth / fitImg.naturalHeight);
         bookEl.style.width = w + 'px';
+        // 书宽变了，封面明信片跟着变宽——之前按旧宽度算出来的 px 字号要重算
+        refitCoverPostcard();
     }
     if (fitImg) {
         if (fitImg.complete) fitBook();
         else fitImg.addEventListener('load', fitBook);
         window.addEventListener('resize', fitBook);
     }
-    // ===== 日记本翻页（Renogare，支持动画） =====
+    // ===== 日记本翻页：整张纸绕左书脊转过去 =====
+    // 旧做法是两页交叉淡入淡出（一个淡出一个淡入），纸没有厚度、也不被遮挡，
+    // 看着像换幻灯片。这里改成真翻纸：老页绕着左边书脊转走，新页一直垫在下面，
+    // 纸转到哪儿就露出到哪儿。CSS 在 diary.css 的 .book-flip 一段。
+    const FLIP_MS = 440;   // 与 CSS 里 leafNext/leafPrev 的时长一致，改一个要改另一个
+    // 翻完停在书脊左边的那张纸 = 真实本子里"左边压着的那一页"。
+    // 动画结束就把它删掉，屏幕上就是纸收到一半忽然没了；留着它，往回翻时原地转回来即可。
+    let turnedLeaf = null;
+
+    /** 左边最多压两张纸：第三张进来时最早的已经被盖住，删掉看不见 */
+    function dropOldTurned() {
+        const kept = bookEl.querySelectorAll('.book-flip.turned');
+        for (let i = 0; i < kept.length - 2; i++) kept[i].remove();
+    }
+
+    /**
+     * 复制一整页当纸面。
+     * textarea 的当前值不在克隆出来的节点里（克隆的是它的 defaultValue），
+     * 不手动搬一遍，翻页那一瞬间字会闪成空的。
+     */
+    function clonePageFace(el) {
+        const copy = el.cloneNode(true);
+        copy.style.cssText = 'position:absolute;left:0;top:0;width:100%;display:block;';
+        // 纸面会一直留在左边（翻过去的纸），克隆体里的 id 就成了重复的。
+        // 把 id 摘掉，getElementById 才不会被这张"照片"抢走真正的输入框。
+        copy.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
+        const from = el.querySelectorAll('textarea,input');
+        const to = copy.querySelectorAll('textarea,input');
+        to.forEach((n, i) => {
+            if (!from[i]) return;
+            if (n.tagName === 'TEXTAREA') n.textContent = from[i].value;
+            else n.value = from[i].value;
+        });
+        return copy;
+    }
+
+    /** 造一张正在翻的纸：正面放「看得见的那一面」，背面是纸的反面 */
+    function buildLeaf(pageEl, dir, pageIdx) {
+        const box = document.createElement('div');
+        box.className = 'book-flip';
+        box.dataset.page = String(pageIdx);
+        const leaf = document.createElement('div');
+        leaf.className = 'book-leaf ' + (dir > 0 ? 'is-next' : 'is-prev');
+        const front = document.createElement('div');
+        front.className = 'leaf-face leaf-front';
+        front.appendChild(clonePageFace(pageEl));
+        const back = document.createElement('div');
+        back.className = 'leaf-face leaf-back';
+        leaf.appendChild(front);
+        leaf.appendChild(back);
+        box.appendChild(leaf);
+        return box;
+    }
+
     function bookGoto(idx) {
         if (bookBusy || idx === bookCur || idx < 0 || idx >= pageEls.length) return;
         const dir = idx > bookCur ? 1 : -1;
-        bookBusy = true;
         const oldEl = pageEls[bookCur], newEl = pageEls[idx];
+        const from = bookCur;   // 记下翻页前的页码：翻走的那张纸上写的就是它
         bookCur = idx;
+        bookBusy = true;
+        jpPlay(dir > 0 ? 'forward' : 'back');
         [...dotsBox.children].forEach((d, i) => d.classList.toggle('on', i === idx));
 
-        newEl.style.display = '';
-        newEl.style.position = 'absolute';
-        newEl.style.top = '0'; newEl.style.left = '0'; newEl.style.width = '100%';
-        newEl.style.zIndex = 2;
-        newEl.style.opacity = '0';
-        newEl.style.transform = dir > 0 ? 'translateX(8%) scale(.96) rotateY(-7deg)' : 'translateX(-8%) scale(.96) rotateY(7deg)';
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-            newEl.style.opacity = '1';
-            newEl.style.transform = 'none';
-            oldEl.style.opacity = '0';
-            oldEl.style.transform = dir > 0 ? 'translateX(-8%) scale(.96) rotateY(7deg)' : 'translateX(8%) scale(.96) rotateY(-7deg)';
-        }));
-        setTimeout(() => {
+        // 两张纸都要改成绝对定位叠到同一格里，父容器就没内容撑高度了。
+        // #journalBook 又是贴底居中的，高度一塌会整本跳一下，所以先把高度钉住，收尾再还回去。
+        const rect = bookEl.getBoundingClientRect();
+        bookEl.style.height = rect.height + 'px';
+        const place = el => {
+            el.style.display = '';
+            el.style.position = 'absolute';
+            el.style.top = '0'; el.style.left = '0'; el.style.width = '100%';
+            el.style.opacity = ''; el.style.transform = '';
+        };
+
+        // 向前翻：纸是「正在看的那一页」，背面朝上时它就是纸的反面
+        // 向后翻：纸是「要回到的那一页」，所以拿新页去画正面，转回来正好落成新页
+        let box;
+        if (dir < 0 && turnedLeaf && turnedLeaf.dataset.page === String(idx)) {
+            // 往回翻，且书脊左边停着的正是要回去的那一页 —— 把那摞纸原地转回来，
+            // 不要另造一张。真的本子往回翻，就是刚翻过去的那张纸被掀回来。
+            box = turnedLeaf;
+            turnedLeaf = null;
+            const leaf = box.querySelector('.book-leaf');
+            leaf.classList.remove('is-next');
+            void leaf.offsetWidth;              // 强制重排，同一条动画才会从头再播一遍
+            leaf.classList.add('is-prev');
+            box.classList.remove('turned');
+            // 新页先不显示，等纸盖上来再换手，否则会看到两页同时露着
+            oldEl.style.zIndex = '1';
+        } else if (dir > 0) {
+            box = buildLeaf(oldEl, dir, from);
+            place(newEl);
+            newEl.style.zIndex = '1';
             oldEl.style.display = 'none';
-            oldEl.style.position = ''; oldEl.style.opacity = '';
-            oldEl.style.transform = ''; oldEl.style.zIndex = '';
-            newEl.style.position = ''; newEl.style.zIndex = '';
+            bookEl.appendChild(box);
+        } else {
+            box = buildLeaf(newEl, dir, idx);
+            oldEl.style.zIndex = '1';
+            bookEl.appendChild(box);
+        }
+
+        setTimeout(() => {
+            // 落位：新页回到正常流里，旧页收起来。这几步都在同一帧完成，看不出换手。
+            // 注意必须把 position 还成 static：留着 absolute 就等于把父容器的高度抽掉，
+            // #journalBook 贴底居中，高度一塌整本会被顶到视口外面去。
+            newEl.style.position = ''; newEl.style.top = ''; newEl.style.left = '';
+            newEl.style.width = ''; newEl.style.display = ''; newEl.style.zIndex = '';
+            oldEl.style.display = 'none';
+            oldEl.style.position = ''; oldEl.style.opacity = ''; oldEl.style.transform = ''; oldEl.style.zIndex = '';
+            oldEl.style.top = ''; oldEl.style.left = ''; oldEl.style.width = '';
+            // 翻过去的那张纸留在书脊左边，就是本子左边压着的一页；
+            // 当场 box.remove() 会让它收到一半忽然消失，正是要修的那个观感。
+            if (dir > 0) {
+                box.classList.add('turned');
+                turnedLeaf = box;
+                dropOldTurned();
+            } else {
+                box.remove();
+            }
+            bookEl.style.height = '';
             // 翻页动画结束、布局复位后，重对齐新页文本框的 TextFx 镜像层
             // （textarea 用 % 定位，隐藏期间镜像 px 值是旧的，不刷新会重影、光标错位）
             requestAnimationFrame(() => {
@@ -255,14 +352,14 @@
                 });
             });
             bookBusy = false;
-        }, 580);
+        }, FLIP_MS + 20);
     }
 
     // 侧面箭头已移除，翻页只靠底部圆点 + 底部白箭头
     const bookPrevBtn = document.getElementById('bookPrev');
     const bookNextBtn = document.getElementById('bookNext');
-    if (bookPrevBtn) bookPrevBtn.addEventListener('click', () => { jpPlay('back'); bookGoto((bookCur - 1 + pageEls.length) % pageEls.length); });
-    if (bookNextBtn) bookNextBtn.addEventListener('click', () => { jpPlay('forward'); bookGoto((bookCur + 1) % pageEls.length); });
+    if (bookPrevBtn) bookPrevBtn.addEventListener('click', () => bookGoto((bookCur - 1 + pageEls.length) % pageEls.length));
+    if (bookNextBtn) bookNextBtn.addEventListener('click', () => bookGoto((bookCur + 1) % pageEls.length));
     const avatarMap = {
         '默认': 'celeste-portraits/madeline/normal00.png',
         '不安': 'celeste-portraits/madeline/panic00.png',

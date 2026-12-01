@@ -776,6 +776,95 @@ body::before {
    32px 模糊阴影重新栅格化 —— 日记页打字卡顿的主要原因。 */
 .book-page img { width:100%; display:block; }
 .book-page > img { filter:drop-shadow(0 18px 32px rgba(0,0,0,.45)); }
+/* ===== 翻页：一张纸绕左书脊转过去 =====
+   原来是两页交叉淡入淡出：纸没有厚度、也不被遮挡，看着像换幻灯片而不是翻页。
+   现在老页绕左边书脊转走，新页一直垫在下面，纸转到哪儿就露出到哪儿。
+
+   三个要点：
+   1. perspective 必须放在纸的父级（.book-flip）上，面在它里面转才有透视；写在面上等于没有。
+   2. 一定转到 180°（整张纸翻完）。只转到 90° 的话纸会立成一条线然后被删掉，
+      屏幕上就是"纸收窄→忽然没了"，正是"凭空消失"的来源。翻满 180° 后纸躺到
+      书脊左边、背面朝上，才叫翻过去。
+   3. 转轴就是书脊（transform-origin:left center），不是画面中心，纸才是"翻"过去的。
+   翻完的纸不删（.turned），留在书脊左边等着，往回翻时原地转回来 —— 见 JS 的 turnedLeaf。
+   时长与 JS 里的 FLIP_MS 对齐，改一个要改另一个。 */
+.book-flip {
+    position:absolute; left:0; top:0; width:100%; height:100%;
+    z-index:4; pointer-events:none;
+    perspective:9000px; perspective-origin:50% 45%;
+}
+.book-leaf {
+    position:absolute; left:0; top:0; width:100%; height:100%;
+    transform-origin:left center;
+    transform-style:preserve-3d;
+    will-change:transform;
+}
+/* 纸压在下一页上投的影子：贴在纸的右侧（翻起来的那条边）外面，跟着纸一起走。
+   刚起手时纸还盖满整页，这条影子会落到书外面的背景上，所以头一段先不显。 */
+.book-leaf::after {
+    content:''; position:absolute; left:100%; top:0; width:16%; height:100%;
+    background:linear-gradient(90deg, rgba(46,16,6,.34), rgba(46,16,6,.12) 45%, rgba(46,16,6,0));
+    pointer-events:none; opacity:0;
+    animation:leafCast 440ms linear forwards;
+}
+@keyframes leafCast { 0%,14% { opacity:0; } 34% { opacity:1; } 100% { opacity:.6; } }
+.book-leaf.is-next { animation:leafNext 440ms cubic-bezier(.36,.04,.28,1) forwards; }
+.book-leaf.is-prev { animation:leafPrev 440ms cubic-bezier(.36,.04,.28,1) forwards; }
+/* 翻完停在书脊左边的纸：除了挨着书脊的那一条边，其余都翻到视口外了，
+   所以不需要额外样式，占位即可。z-index 压到翻页中的纸（4）下面，免得下一张翻过来时被它挡。 */
+.book-flip.turned { z-index:3; }
+.leaf-face {
+    position:absolute; left:0; top:0; width:100%; height:100%;
+    overflow:hidden;
+    backface-visibility:hidden; -webkit-backface-visibility:hidden;
+}
+/* 正面：正在翻的那一页；背面：纸的反面（只有纸纹没有字） */
+.leaf-front { transform:rotateY(0deg); }
+.leaf-back {
+    transform:rotateY(180deg);
+    background:url('../Atlases/Journal/page.png') center/100% 100% no-repeat #f7eff1;
+}
+/* 翻过去以后背面朝上，正面那层明暗跟着正面一起转到背面去了，露出来的是这块。
+   靠书脊（右边，即纸转过来后的上边）压一道暗边，纸才不会像一张贴纸。 */
+.leaf-back::after {
+    content:''; position:absolute; inset:0; pointer-events:none;
+    background:linear-gradient(270deg, rgba(76,30,12,.30) 0%, rgba(90,40,22,.10) 12%,
+                rgba(255,255,255,0) 34%, rgba(255,255,255,.05) 78%, rgba(120,70,45,.10) 100%);
+}
+/* 一道扫过去的高光：纸在弯的时候反光会顺着纸面滑，
+   没有它，页面只是整体缩窄，看着像把图压扁而不是把纸翻起来。 */
+.leaf-front::before {
+    content:''; position:absolute; inset:0; pointer-events:none;
+    background:linear-gradient(102deg, rgba(255,255,255,0) 34%,
+                rgba(255,255,255,.30) 47%, rgba(255,255,255,0) 60%);
+    background-size:260% 100%;
+    animation:leafSweep 440ms cubic-bezier(.36,.04,.28,1) forwards;
+}
+@keyframes leafSweep {
+    0%   { background-position:118% 0; }
+    100% { background-position:-18% 0; }
+}
+/* 纸立起来时靠书脊一侧收紧变暗、外侧吃光提亮。
+   不铺这一层，旋转看着就是一块硬板在转，没有纸的弯。 */
+.leaf-front::after {
+    content:''; position:absolute; inset:0; pointer-events:none;
+    /* 靠书脊一侧收紧压暗 → 中间回亮 → 快到翻起那条边时再压一道暗边、紧贴一道高光，
+       纸的弯就出来了；没有这层，转到一半就是一块纯色板在缩 */
+    background:linear-gradient(90deg,
+        rgba(80,32,16,.38) 0%, rgba(90,40,22,.14) 14%, rgba(255,255,255,.02) 40%,
+        rgba(255,255,255,.16) 74%, rgba(120,70,45,.18) 94%, rgba(60,24,10,.30) 100%);
+    opacity:.15;
+    animation:leafShade 440ms linear forwards;
+}
+/* 翻满 180°：纸整个转到书脊左边去，背面朝上。停在 180° 才叫"翻过去"，
+   少了这 90° 的行程，纸在半空就没了。 */
+@keyframes leafNext { 0% { transform:rotateY(0deg); } 100% { transform:rotateY(-180deg); } }
+@keyframes leafPrev { 0% { transform:rotateY(-180deg); } 100% { transform:rotateY(0deg); } }
+@keyframes leafShade {
+    0%   { opacity:.15; }
+    62%  { opacity:.9; }
+    100% { opacity:.45; }
+}
 .book-page textarea, .book-page input {
     position:absolute; border:none; outline:none; background:transparent; overflow:hidden;
     font-family:'Renogare','CelesteZH','Microsoft YaHei',sans-serif;
