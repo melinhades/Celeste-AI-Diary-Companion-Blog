@@ -88,6 +88,10 @@
     // ===== 日记图案：每写一篇日记多一个，7 个 Celeste 图标按固定顺序 =====
     const JOURNAL_STAMPS = ['farewell', 'flag', 'goldberry', 'goldheart', 'heart', 'cassettes', 'assist'];
     let renderCoverStamps = function () {};
+    // 封面明信片的刷新入口：弹窗拿到数据后再调一次，保证两处永远是同一份文案
+    let applyCoverPostcard = function () {};
+    // 只重量字号不换文案：书宽由 fitBook() 在图片加载后才定下来，定宽度前量出来的字号是错的
+    let refitCoverPostcard = function () {};
     const coverEl = document.getElementById('bookCover');
     if (coverEl) {
         // 日期写在 cover 上（Renogare，每天刷新）
@@ -116,13 +120,51 @@
 
         const pcMsg = document.createElement('div');
         pcMsg.className = 'cover-pc-msg';
-        pcMsg.textContent = '…';
+        // 原来只放一个「…」：生成要等一次 LLM（线上跨境 5~15 秒），这段时间封面等于空着
+        pcMsg.textContent = '正在写今天的明信片…';
         pcEl.appendChild(pcMsg);
         coverEl.appendChild(pcEl);
 
-        getDailyPostcard().then(pc => {
-            pcName.textContent = pc.userName;
-            pcMsg.textContent = pc.message;
+        // 封面和弹窗读的是同一个 getDailyPostcard()，文案天然一致；差别只在字号——
+        // 封面卡片宽度只有弹窗的三分之一，70 词直接按 3.4cqw 铺进去会溢出 bottom:15%，
+        // 被 .cover-pc-msg 的 overflow:hidden 从中间切断，看起来就像「字没出来」。
+        // 所以拿到文案后再按容器量一次，缩到整段装得下为止。
+        let coverPostcardText = '';
+        const paintCoverPostcard = function (pc) {
+            if (!pc) return;
+            // 名字兜底链：后端署名 → 本地昵称 → Traveler。
+            // 少这一层的话，userName 一旦是空串就会把建卡时写好的名字覆盖成空白，
+            // 明信片上只剩印着的 "To:"（历史缓存里出现过这个形态）
+            pcName.textContent = (pc.userName || '').trim()
+                || localStorage.getItem('nickname') || 'Traveler';
+            coverPostcardText = pc.message || '';
+            pcMsg.style.fontSize = '';
+            // fitPostcardFont 是「量一次再清空」的测量函数（弹窗那边量完要自己逐字打出来），
+            // 所以量完必须把正文补回去，否则封面就被清成空白了
+            fitPostcardFont(pcMsg, coverPostcardText);
+            pcMsg.textContent = coverPostcardText;
+        };
+        applyCoverPostcard = paintCoverPostcard;
+        refitCoverPostcard = function () {
+            if (!coverPostcardText) return;
+            pcMsg.style.fontSize = '';
+            fitPostcardFont(pcMsg, coverPostcardText);
+            pcMsg.textContent = coverPostcardText;
+        };
+
+        getDailyPostcard().then(paintCoverPostcard).catch(() => {
+            // 之前没有 catch：请求一旦 reject，封面就永远停在「…」
+            paintCoverPostcard({
+                userName: localStorage.getItem('nickname') || 'Traveler',
+                message: 'A brand new day. Be gentle with yourself.'
+            });
+        });
+
+        // 窗口缩放后 cqw 会变，但 fitPostcardFont 写进去的是 px，不会自己跟着变，重新量一遍
+        let coverFitTimer = null;
+        window.addEventListener('resize', () => {
+            clearTimeout(coverFitTimer);
+            coverFitTimer = setTimeout(refitCoverPostcard, 150);
         });
         // 图案：已得数量 = diarySaveCount（最多 8 个），按 STAMP_LAYOUT 固定位置贴
         const STAMP_LAYOUT = [
@@ -1314,9 +1356,34 @@
     // ===== 雪花粒子系统（实现见 js/snow-bgm.js） =====
 
     // ===== 明信片打字机 =====
-    async function typewritePostcard(el, text) {
+    /**
+     * 按可用画布反推字号。
+     * 明信片是固定比例卡片（aspect-ratio 1.5:1），文字区从 top 28% 到 bottom 15%，
+     * 桌面端约 720×480，28px 字号 + 行高 2 只放得下 4 行、每行约 19 字，一共 76 字。
+     * AI 一旦写超，多出来的部分会被 overflow:hidden 直接吃掉——与其裁字，不如让字变小。
+     * 做法：先整段灌进去量一次 scrollHeight，超出就逐级减 1px，降到 12px 为止。
+     */
+    function fitPostcardFont(el, text) {
+        el.style.fontSize = '';
+        el.style.overflowY = 'hidden';
+        el.textContent = text;
+        const base = parseFloat(getComputedStyle(el).fontSize) || 24;
+        let size = base;
+        while (size > 12 && el.scrollHeight > el.clientHeight + 1) {
+            size -= 1;
+            el.style.fontSize = size + 'px';
+        }
+        // 12px 仍装不下的极端长文：允许滚动，总比把句子吞掉好
+        if (el.scrollHeight > el.clientHeight + 1) el.style.overflowY = 'auto';
         el.textContent = '';
-        for (const ch of text) { el.textContent += ch; await sleep(60); }
+        return size;
+    }
+
+    async function typewritePostcard(el, text) {
+        fitPostcardFont(el, text);
+        // 按总字数反推每字间隔，把整段打字时长压在 3.5 秒左右：长文不至于打到让人以为卡死
+        const step = Math.max(18, Math.min(60, Math.round(3500 / Math.max(1, text.length))));
+        for (const ch of text) { el.textContent += ch; await sleep(step); }
     }
     // ===== 明信片音效：csides 对 = 发出（每日明信片） / variants 对 = keep（导出明信片） =====
     const PC_SOUNDS = {};
@@ -1350,6 +1417,19 @@
 
 // ===== 每日明信片：当天缓存，一天只有一张 =====
     var dailyPostcardInFlight = null;
+    // 拿不到数据时的兜底文案：封面与弹窗共用同一句，避免两处各说各话
+    var FALLBACK_POSTCARD = 'A brand new day. Be gentle with yourself.';
+    /**
+     * 缓存键按账号分。
+     * 旧写法用全局键 + 「署名和当前昵称不一致就整条作废」，昵称一改（或后端返回的
+     * userName 是账号而不是昵称）就每次进页面都判失效、重新请求一次 LLM——
+     * 表现就是「封面上的明信片每次都换一句话」。分键之后，切号天然读到不同的键，
+     * 同一个人当天只会有一张。
+     */
+    function postcardCacheKey() {
+        var who = localStorage.getItem('__account') || localStorage.getItem('nickname') || 'anon';
+        return 'dailyPostcardCache::' + who;
+    }
     function capPostcardWords(text) {
         const s = String(text || '').trim();
         const words = s.split(/\s+/).filter(Boolean);
@@ -1362,29 +1442,46 @@
     }
     async function getDailyPostcard() {
         const today = new Date().toDateString();
+        const cacheKey = postcardCacheKey();
         try {
-            const cached = JSON.parse(localStorage.getItem('dailyPostcardCache') || 'null');
-            const me = localStorage.getItem('nickname');
-            // 署名与当前账号不符的缓存直接作废，避免串号显示上一个人的名字
-            if (cached && cached.date === today && cached.message && (!me || cached.userName === me)) {
-                return { date: cached.date, userName: cached.userName, message: capPostcardWords(cached.message) };
+            const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+            // 键里已经带了账号，这里只校验日期和内容；署名单独兜底，避免「有正文没名字」
+            if (cached && cached.date === today && cached.message) {
+                return {
+                    date: cached.date,
+                    userName: (cached.userName || '').trim()
+                        || localStorage.getItem('nickname') || 'Traveler',
+                    message: capPostcardWords(cached.message)
+                };
             }
         } catch (e) {}
         if (dailyPostcardInFlight) return dailyPostcardInFlight;
         dailyPostcardInFlight = (async () => {
-            try {
-                const res = await api('/diary/daily-postcard', 'GET');
-                if (res && res.success && res.data && res.data.message) {
-                    const out = {
-                        date: today,
-                        userName: res.data.userName || localStorage.getItem('nickname') || 'Traveler',
-                        message: capPostcardWords(res.data.message)
-                    };
-                    localStorage.setItem('dailyPostcardCache', JSON.stringify(out));
-                    return out;
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    const res = await api('/diary/daily-postcard', 'GET');
+                    if (res && res.success && res.data && res.data.message) {
+                        const out = {
+                            date: today,
+                            userName: res.data.userName || localStorage.getItem('nickname') || 'Traveler',
+                            message: capPostcardWords(res.data.message)
+                        };
+                        localStorage.setItem(cacheKey, JSON.stringify(out));
+                        return out;
+                    }
+                    // api() 在网络失败时返回 { success:false, msg } 而不抛异常，
+                    // 所以必须显式打日志，否则线上只会看到一句兜底文案，查不出是后端挂了
+                    if (res && res.msg) console.warn('[postcard] 第 ' + (attempt + 1) + ' 次请求失败：' + res.msg);
+                } catch (e) {
+                    console.warn('[postcard] 第 ' + (attempt + 1) + ' 次请求异常', e);
                 }
-            } catch (e) {}
-            return { date: today, userName: localStorage.getItem('nickname') || 'Traveler', message: 'A brand new day. Be gentle with yourself.' };
+                // 后端实例休眠后冷启动要几十秒，首个请求常常直接失败；隔 2 秒补一次，命中率很高
+                if (attempt === 0) await new Promise(r => setTimeout(r, 2000));
+            }
+            // 两次都失败要把 in-flight 复位：否则这个已完成的 promise 会被缓存一整天，
+            // 之后弹窗再问也只能拿到兜底文案，看起来就像「封面和明信片不是同一段字」
+            dailyPostcardInFlight = null;
+            return { date: today, userName: localStorage.getItem('nickname') || 'Traveler', message: FALLBACK_POSTCARD };
         })();
         return dailyPostcardInFlight;
     }
@@ -1469,7 +1566,10 @@
         startSnow();
 
         const pc = await getDailyPostcard();
-        nameEl.textContent = pc.userName;
+        // 封面和弹窗共用同一份数据：这里再刷一次，确保首次失败/慢返回后两处仍然一致
+        applyCoverPostcard(pc);
+        nameEl.textContent = (pc.userName || '').trim()
+            || localStorage.getItem('nickname') || 'Traveler';
         await sleep(800);
         container.classList.add('slide-in');
         await sleep(1200);

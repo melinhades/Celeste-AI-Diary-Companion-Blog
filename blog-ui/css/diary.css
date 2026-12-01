@@ -316,17 +316,28 @@ body::before {
 
 #postcard-to {
   position:absolute;
-  top:12%; left:12%;
+  /* 底图上印好的 "To:" 落在 x 2.8%~11.5%、y 5.2%~13.2%，
+     底图 object-fit:contain 会左右各留 0.9% 的边，所以 13.5% 起笔正好接在冒号后面。
+     原来写 12%/12% 落在冒号右下角，名字被挤到下一行，看着像没写名字。 */
+  top:6.4%; left:13.5%;
   font-family:'Renogare','CelesteZH','Microsoft YaHei',sans-serif;
-  font-size:clamp(16px, 3vw, 28px);
+  font-size:clamp(14px, 3.1vw, 22px);
   color:#5a3e36;
   letter-spacing:1px;
+  white-space:nowrap;
+  max-width:70%; overflow:hidden; text-overflow:ellipsis;
 }
 #postcard-to .name {
   font-weight:bold;
   color:#3a2018;
   border-bottom:2px solid #c4a882;
   padding:0 8px;
+}
+/* 名字万一是空的（后端 userName 为空 + 本地没有昵称），也要有个字落在纸上，
+   否则明信片上只剩底图印着的 "To:" */
+#postcard-to .name:empty::after,
+.cover-pc-to .name:empty::after {
+  content:'Traveler';
 }
 
 #postcard-message {
@@ -781,6 +792,10 @@ body::before {
 .book-cover { cursor:pointer; }
 .cover-postcard {
     position:absolute; left:46%; top:50%; width:52%;
+    /* 高度不靠子元素撑：底图一旦 404 或还没解码完，容器高度会是 0，
+       而正文 .cover-pc-msg 是 top/bottom 百分比定位 + overflow:hidden，
+       高度 0 就等于把整段文字裁没了。写死底图比例，图挂了字也还在。 */
+    aspect-ratio:859 / 583;
     transform:translate(-50%,-50%) rotate(-4deg);
     filter:drop-shadow(0 4px 10px rgba(90,20,10,.35));
     pointer-events:none; user-select:none;
@@ -788,11 +803,16 @@ body::before {
 .cover-postcard img { width:100%; display:block; }
 .cover-pc-to {
     position:absolute;
-    top:12%; left:12%;
+    /* 跟底图上印好的 "To:" 对齐：那个标签占 x 6.4%~13.4%、y 6.9%~13.4%，
+       原来写 12%/12% 正好落在冒号右下角，名字被挤到下一行，看着像没写名字 */
+    top:6.4%; left:14.5%;
     font-family:'Renogare','Segoe UI','CelesteZH','Microsoft YaHei',sans-serif;
     letter-spacing:1px;
     font-size:clamp(14px, 2.5vw, 24px);
     color:#5a3e36;
+    white-space:nowrap;
+    /* 昵称长的时候不要冲出明信片右边缘，越界就省略号 */
+    max-width:64%; overflow:hidden; text-overflow:ellipsis;
 }
 .cover-pc-to .name {
     font-weight:bold;
@@ -805,7 +825,19 @@ body::before {
     overflow:hidden;
     font-family:'Renogare','Segoe UI','CelesteZH','Microsoft YaHei',sans-serif;
     letter-spacing:1px;
+    /* 回退值：容器查询不支持时保持原口径 */
     font-size:clamp(14px, 2.5vw, 24px); line-height:2; color:#4a3530;
+}
+/* 字号必须跟着明信片宽度走，不能跟视口走。
+   原来用 2.5vw：宽屏下字号顶到 24px，而明信片宽度是封面宽度的百分比，
+   一旦窗口变窄，卡片缩小、字号不缩，70 词的正文只露出前两三行就被 overflow 裁掉。
+   cqw = 容器宽度百分比，卡片缩多少字就缩多少，行高同时收紧一档多放一行。 */
+@supports (container-type: inline-size) {
+    .cover-postcard { container-type: inline-size; }
+    .cover-pc-msg { font-size:clamp(10px, 3.4cqw, 26px); line-height:1.75; }
+    /* 署名同理：2.5vw 只跟视口走，窄窗口下卡片缩了一半、字还停在 19px，
+       会顶穿印好的 "To:" 那一行 */
+    .cover-pc-to { font-size:clamp(10px, 4.2cqw, 22px); }
 }
 .cover-date {
     position:absolute; left:45%; top:6%; transform:translateX(-50%);

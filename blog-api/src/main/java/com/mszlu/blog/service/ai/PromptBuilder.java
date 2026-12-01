@@ -699,6 +699,8 @@ public class PromptBuilder {
                 + "- Comfortable naming hard truths without rushing to comfort them\n"
                 + "- Permission-giving: \"You're allowed to...\" / \"It's okay to...\" / \"You don't have to...\"\n"
                 + "- Witness, don't coach: \"I see you\" energy, not \"here's what to do\"\n\n"
+                + "OUTPUT LANGUAGE: English only. Write the card in English even when the diary is in Chinese, and never mix Chinese characters in.\n"
+                + "HARD LENGTH LIMIT: 200 characters in total, roughly 40 words. The card fits 4 lines at full size; past that the text has to shrink to stay readable.\n"
                 + "STRUCTURAL CONSTRAINTS:\n"
                 + "- 2-4 sentences, absolute maximum\n"
                 + "- Each sentence = one breath\n"
@@ -756,6 +758,8 @@ public class PromptBuilder {
         sb.append("- Occasionally wry or gently self-aware, never flippant\n");
         sb.append("- Permission-giving: \"It's okay to...\" / \"You don't have to...\" / \"You're allowed to...\"\n\n");
 
+        sb.append("OUTPUT LANGUAGE: English only. Write the card in English even when the diary is in Chinese, and never mix Chinese characters in.\n");
+        sb.append("HARD LENGTH LIMIT: 200 characters in total, roughly 40 words. The card fits 4 lines at full size; past that the text has to shrink to stay readable.\n");
         sb.append("STRUCTURAL CONSTRAINTS:\n");
         sb.append("- 2-4 sentences maximum. Brevity = impact.\n");
         sb.append("- Each sentence should be able to stand alone\n");
