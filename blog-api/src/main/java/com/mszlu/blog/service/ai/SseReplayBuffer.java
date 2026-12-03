@@ -1,5 +1,6 @@
 package com.mszlu.blog.service.ai;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayDeque;
@@ -151,6 +152,10 @@ public class SseReplayBuffer {
         /** userId + 分隔符 + sessionId 的拼接键，避免不同用户同名 session 串内容 */
         private final String key;
 
+        /** 外部镜像需要分开的原始值；拼接键不可逆，不能靠拆 key 还原 */
+        private final String userId;
+        private final String sessionId;
+
         private int turnId;
 
         private int seq;
@@ -166,14 +171,24 @@ public class SseReplayBuffer {
 
         private final Deque<Frame> frames = new ArrayDeque<>();
 
-        Slot(String key) {
+        Slot(String key, String userId, String sessionId) {
             this.key = key;
+            this.userId = userId;
+            this.sessionId = sessionId;
         }
     }
 
     private final Map<String, Slot> slots = new ConcurrentHashMap<>();
 
     private final LongSupplier clock;
+
+    /**
+     * 可选外部镜像：默认 null（本地零依赖）。装配 Redis 实现后，
+     * 一轮结束时写一份 DONE 快照，本地记录丢失时据此补发。
+     * 用 required=false 而不是构造器注入，保证「没配 Redis」时行为与改造前完全一致。
+     */
+    @Autowired(required = false)
+    private SseReplayMirror mirror;
 
     public SseReplayBuffer() {
         this(System::currentTimeMillis);
@@ -184,6 +199,11 @@ public class SseReplayBuffer {
         this.clock = clock;
     }
 
+    /** 测试用：注入镜像，验证跨实例/重启补发 */
+    void setMirror(SseReplayMirror mirror) {
+        this.mirror = mirror;
+    }
+
     /**
      * 开始记录一轮。同一 session 的上一轮记录会被直接覆盖——
      * 覆盖后旧 afterSeq 会因为 turnId 不匹配被判为不可续读，这正是我们要的。
@@ -191,7 +211,7 @@ public class SseReplayBuffer {
     public Turn begin(String userId, String sessionId, int turnId) {
         long now = clock.getAsLong();
         String key = key(userId, sessionId);
-        Slot slot = slots.computeIfAbsent(key, Slot::new);
+        Slot slot = slots.computeIfAbsent(key, k -> new Slot(k, userId, sessionId));
         synchronized (slot) {
             slot.turnId = turnId;
             slot.seq = 0;
@@ -200,6 +220,9 @@ public class SseReplayBuffer {
             slot.endedAt = 0L;
             slot.lastTouch = now;
             slot.frames.clear();
+        }
+        if (mirror != null) {
+            mirror.remove(userId, sessionId);
         }
         evictIfNeeded(now);
         return new Turn(slot, turnId);
@@ -238,6 +261,7 @@ public class SseReplayBuffer {
             return;
         }
         Slot slot = turn.slot;
+        SseReplaySnapshot snapshot = null;
         synchronized (slot) {
             if (slot.turnId != turn.turnId) {
                 return;
@@ -246,6 +270,23 @@ public class SseReplayBuffer {
             slot.done = true;
             slot.endedAt = now;
             slot.lastTouch = now;
+            // 只在「完整一轮」时写镜像：容量淘汰过帧的话，快照里缺了开头，
+            // 客户端拿 afterSeq=0 会以为接上的是全文。宁可不保存，让它重新拉全量。
+            if (mirror != null && slot.dropped == 0) {
+                snapshot = new SseReplaySnapshot();
+                snapshot.setTurnId(slot.turnId);
+                snapshot.setNextSeq(slot.seq);
+                List<SseReplaySnapshot.FrameDto> dto = new ArrayList<>();
+                for (Frame f : slot.frames) {
+                    dto.add(new SseReplaySnapshot.FrameDto(f.seq(), f.event(), f.data()));
+                }
+                snapshot.setFrames(dto);
+            }
+        }
+        if (snapshot != null) {
+            mirror.save(slot.userId, slot.sessionId, snapshot);
+        } else if (mirror != null) {
+            mirror.remove(slot.userId, slot.sessionId);
         }
     }
 
@@ -271,6 +312,10 @@ public class SseReplayBuffer {
             slot.endedAt = now;
             slot.lastTouch = now;
         }
+        // 半截 SSE 与最终落库内容不一致，镜像里若还留着上一轮的 DONE 也会误导客户端
+        if (mirror != null) {
+            mirror.remove(slot.userId, slot.sessionId);
+        }
     }
 
     /**
@@ -286,13 +331,15 @@ public class SseReplayBuffer {
         String key = key(userId, sessionId);
         Slot slot = slots.get(key);
         if (slot == null) {
-            return new Replay(State.NONE, 0, 0, new ArrayList<>(), "没有这轮的记录（可能已过期）");
+            // 本地没有记录：可能是实例重启、请求打到另一个实例、或缓存被淘汰。
+            // 有外部镜像时从这里补发 DONE 快照；没有则维持原来的「不可续读」结论。
+            return replayFromMirror(userId, sessionId, turnId, afterSeq);
         }
         long now = clock.getAsLong();
         synchronized (slot) {
             if (slot.done && now - slot.endedAt > RETENTION_MS) {
                 slots.remove(key);
-                return new Replay(State.NONE, slot.turnId, 0, new ArrayList<>(), "记录已过期");
+                return replayFromMirror(userId, sessionId, turnId, afterSeq);
             }
             if (turnId != null && turnId != slot.turnId) {
                 // 跨轮续读会让客户端把两轮不同的回复拼成一段，比丢掉更糟
@@ -315,6 +362,51 @@ public class SseReplayBuffer {
             slot.lastTouch = now;
             return new Replay(slot.done ? State.DONE : State.LIVE, slot.turnId, slot.seq, out, null);
         }
+    }
+
+    /**
+     * 从外部镜像补发 DONE 快照。
+     * <p>
+     * 三条校验一个都不能少：轮次必须匹配（否则会把两轮回复拼成一段）、
+     * 快照必须完整（被容量淘汰过的轮次根本没写镜像）、请求位置不能落在缺口之前。
+     * 镜像异常一律按「没有记录」处理，不能让补救手段把主流程拖垮。
+     */
+    private Replay replayFromMirror(String userId, String sessionId, Integer turnId, int afterSeq) {
+        if (mirror == null) {
+            return new Replay(State.NONE, 0, 0, new ArrayList<>(), "没有这轮的记录（可能已过期）");
+        }
+        SseReplaySnapshot snapshot;
+        try {
+            snapshot = mirror.load(userId, sessionId);
+        } catch (Exception e) {
+            snapshot = null;
+        }
+        if (snapshot == null) {
+            return new Replay(State.NONE, 0, 0, new ArrayList<>(), "没有这轮的记录（可能已过期）");
+        }
+        if (turnId != null && turnId != snapshot.getTurnId()) {
+            return new Replay(State.NONE, snapshot.getTurnId(), 0, new ArrayList<>(),
+                    "轮次已变化（客户端 turnId=" + turnId + "，当前=" + snapshot.getTurnId() + "）");
+        }
+        List<SseReplaySnapshot.FrameDto> dto = snapshot.getFrames();
+        List<Frame> frames = new ArrayList<>();
+        int firstSeq = Integer.MAX_VALUE;
+        for (SseReplaySnapshot.FrameDto d : dto) {
+            frames.add(new Frame(d.getSeq(), d.getEvent(), d.getData()));
+            firstSeq = Math.min(firstSeq, d.getSeq());
+        }
+        // 快照只保存完整轮次；若首帧不是 1，说明镜像里也缺了开头，不能给出部分内容
+        if (!frames.isEmpty() && firstSeq > 1 && afterSeq < firstSeq - 1) {
+            return new Replay(State.NONE, snapshot.getTurnId(), snapshot.getNextSeq(),
+                    new ArrayList<>(), "请求位置已被丢弃（镜像首帧 seq=" + firstSeq + "）");
+        }
+        List<Frame> out = new ArrayList<>();
+        for (Frame f : frames) {
+            if (f.seq() > afterSeq) {
+                out.add(f);
+            }
+        }
+        return new Replay(State.DONE, snapshot.getTurnId(), snapshot.getNextSeq(), out, null);
     }
 
     /**

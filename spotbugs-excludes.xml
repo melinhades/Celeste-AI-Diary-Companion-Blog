@@ -76,6 +76,13 @@
         <Bug pattern="EI_EXPOSE_REP2"/>
     </Match>
 
+    <!-- SSE 回放的 Redis 镜像：StringRedisTemplate 是容器单例 Bean，由 Spring 管理生命周期，
+         构造器注入后按设计持有同一实例；防御性拷贝既无意义也会破坏 DI。 -->
+    <Match>
+        <Class name="com.mszlu.blog.service.ai.RedisSseReplayMirror"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+
     <!-- ========== 临时排除（附移除条件） ========== -->
 
     <!-- 含未提交 faceEmotion WIP 改动的冻结类，WIP 合并后逐个移除本条目 -->

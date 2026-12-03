@@ -175,9 +175,19 @@ logging:
     max-size: 100MB
     max-history: 30
 
-# 关闭 Swagger/OpenAPI 文档（生产环境安全考虑）
+# RAG 向量存储：生产默认走 Milvus（Zilliz Cloud），dev 保持 mysql 零依赖。
+# 只把默认值设成 milvus 还不够——是否真正装配由 MilvusEnabledCondition 判定：
+#   必须注入 MILVUS_HOST（非回环地址）或 MILVUS_TOKEN，否则自动退回 MySQL 并打 WARN。
+# 典型生产变量：MILVUS_HOST / MILVUS_PORT / MILVUS_TOKEN / MILVUS_SECURE=true
+# 显式回退：RAG_VECTOR_STORE=mysql（排查向量库问题时不用改代码）
+rag:
+  vector:
+    store: ${RAG_VECTOR_STORE:milvus}
+
+# Swagger/OpenAPI 文档：生产默认关闭（不暴露端点清单），需要对外调试时
+# 设 SPRINGDOC_ENABLED=true 临时开启。dev/local 由 application.properties 默认开启。
 springdoc:
   api-docs:
-    enabled: false
+    enabled: ${SPRINGDOC_ENABLED:false}
   swagger-ui:
-    enabled: false
+    enabled: ${SPRINGDOC_ENABLED:false}

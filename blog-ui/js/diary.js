@@ -87,6 +87,29 @@
     dotsBox.children[0].classList.add('on');
     // ===== 日记图案：每写一篇日记多一个，7 个 Celeste 图标按固定顺序 =====
     const JOURNAL_STAMPS = ['farewell', 'flag', 'goldberry', 'goldheart', 'heart', 'cassettes', 'assist'];
+    // 署名是「当前登录用户」的身份，不是每日文案的一部分。
+    // 以前它跟着 dailyPostcardCache::<account> 一起按天缓存，改了昵称当天不生效；
+    // 接口 403 / 冷启动超时时，整条兜底链还会一路掉到 Traveler，看着就像没写名字。
+    // 统一以 localStorage.nickname 为准；缺了就单独向 /users/currentUser 要一次并回写。
+    function postcardDisplayName(fallback) {
+        return (localStorage.getItem('nickname') || '').trim()
+            || (fallback || '').trim() || 'Traveler';
+    }
+    (function warmPostcardName() {
+        if ((localStorage.getItem('nickname') || '').trim()) return;
+        api('/users/currentUser', 'GET', null, 4000).then(function (res) {
+            const d = res && res.success ? res.data : null;
+            const n = d && (d.nickname || d.account);
+            if (!n) return;
+            const v = String(n).trim();
+            localStorage.setItem('nickname', v);
+            const cover = document.querySelector('.cover-pc-to .name');
+            if (cover) cover.textContent = v;
+            const pop = document.getElementById('postcardName');
+            if (pop) pop.textContent = v;
+        }).catch(function () {});
+    })();
+
     let renderCoverStamps = function () {};
     // 封面明信片的刷新入口：弹窗拿到数据后再调一次，保证两处永远是同一份文案
     let applyCoverPostcard = function () {};
@@ -114,7 +137,7 @@
         pcTo.className = 'cover-pc-to';
         const pcName = document.createElement('span');
         pcName.className = 'name';
-        pcName.textContent = localStorage.getItem('nickname') || 'Traveler';
+        pcName.textContent = postcardDisplayName('');
         pcTo.appendChild(pcName);
         pcEl.appendChild(pcTo);
 
@@ -135,8 +158,7 @@
             // 名字兜底链：后端署名 → 本地昵称 → Traveler。
             // 少这一层的话，userName 一旦是空串就会把建卡时写好的名字覆盖成空白，
             // 明信片上只剩印着的 "To:"（历史缓存里出现过这个形态）
-            pcName.textContent = (pc.userName || '').trim()
-                || localStorage.getItem('nickname') || 'Traveler';
+            pcName.textContent = postcardDisplayName(pc.userName);
             coverPostcardText = pc.message || '';
             pcMsg.style.fontSize = '';
             // fitPostcardFont 是「量一次再清空」的测量函数（弹窗那边量完要自己逐字打出来），
@@ -1616,6 +1638,51 @@
         }
         return out;
     }
+    /**
+     * /memory/list 的请求合并 + 进程内缓存。
+     *
+     * 之前这个接口在一屏里被拉两次（首屏判重要日期 + 打开书架读回忆），
+     * 而且首屏那次是 `await` 的——明信片开场动画就站在它后面，最坏等满 4s 超时。
+     * 现在统一走这里：同一个 promise 全页面共享，失败才允许下次重试。
+     */
+    var memoryListPromise = null;
+    function loadMemoryList() {
+        if (memoryListPromise) return memoryListPromise;
+        memoryListPromise = api('/memory/list', 'GET', null, 4000).then(function (res) {
+            return (res && res.success && Array.isArray(res.data)) ? res.data : [];
+        }).catch(function () {
+            return [];
+        }).then(function (list) {
+            // 空结果多半是后端没醒/超时，别把它当定论缓存一整天；下次调用重新请求
+            if (!list.length) memoryListPromise = null;
+            return list;
+        });
+        return memoryListPromise;
+    }
+
+    /** 给 promise 套一个上限：超时就先走默认分支，别让非关键数据挡住首屏 */
+    function withDeadline(promise, ms, fallback) {
+        return new Promise(function (resolve) {
+            var done = false;
+            var timer = setTimeout(function () {
+                if (done) return;
+                done = true;
+                resolve(fallback);
+            }, ms);
+            promise.then(function (v) {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                resolve(v);
+            }).catch(function () {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                resolve(fallback);
+            });
+        });
+    }
+
     async function detectImportantDateToday() {
         const today = new Date();
         const key = 'importantDateToday';
@@ -1625,8 +1692,7 @@
         } catch (e) {}
         let title = null;
         try {
-            const res = await api('/memory/list', 'GET', null, 4000);
-            const list = (res && res.success && Array.isArray(res.data)) ? res.data : [];
+            const list = await loadMemoryList();
             for (const m of list) {
                 const text = String((m && m.content) || '');
                 const word = IMPORTANT_WORDS.find(w => text.indexOf(w) !== -1);
@@ -1654,7 +1720,9 @@
         const closeBtn = document.getElementById('postcard-close');
 
         // ch6：今天是 RAG 记忆里的重大日期；ch1：第一次收到明信片；其余沿用 csides
-        const important = await warmImportantDate();
+        // 等记忆接口最多 350ms：它只是决定用哪套音效，不该让开场动画站在它后面。
+        // 超时就用默认那套，后台那次请求仍然会跑完并落到 localStorage，下次进页面直接命中。
+        const important = await withDeadline(warmImportantDate(), 350, null);
         const firstEver = !localStorage.getItem('postcardDate');
         const pair = important ? 'ch6' : (firstEver ? 'ch1' : 'csides');
 
@@ -1665,8 +1733,7 @@
         const pc = await getDailyPostcard();
         // 封面和弹窗共用同一份数据：这里再刷一次，确保首次失败/慢返回后两处仍然一致
         applyCoverPostcard(pc);
-        nameEl.textContent = (pc.userName || '').trim()
-            || localStorage.getItem('nickname') || 'Traveler';
+        nameEl.textContent = postcardDisplayName(pc.userName);
         await sleep(800);
         container.classList.add('slide-in');
         await sleep(1200);
@@ -2204,6 +2271,9 @@ function inferReplyEmotion(text) {
             const reader = resp.body.getReader();
             const decoder = new TextDecoder('utf-8');
             let raw = '', emotion = '默认', firstSpoken = false, silent = false, busy = false;
+            // 断流续读：id: 是 SSE 标准字段，后端每帧都带 seq；meta 在首帧给出 sessionId/turnId
+            let lastSeq = 0, replaySessionId = '', replayTurnId = null;
+            let doneReceived = false, replayUnavailable = false;
             // AI 句内情绪标记剥离器：delta 进去，纯文本 + 切换点出来（跨分块安全）
             const moodFeeder = window.MadelineMood ? MadelineMood.feeder() : null;
             // SSE 帧解析：按 \n\n 切帧，每帧读 event: / data:（多行 data 按 \n 拼接，剥一个前导空格）
@@ -2223,9 +2293,22 @@ function inferReplyEmotion(text) {
                     for (const line of frame.split('\n')) {
                         if (line.startsWith('event:')) event = sseField(line, 'event:').trim();
                         else if (line.startsWith('data:')) dataLines.push(sseField(line, 'data:'));
+                        else if (line.startsWith('id:')) {
+                            const n = parseInt(sseField(line, 'id:').trim(), 10);
+                            if (!isNaN(n) && n > lastSeq) lastSeq = n;
+                        }
                     }
                     const data = dataLines.join('\n');
-                    if (event === 'emotion') {
+                    if (event === 'meta') {
+                        // 首帧握手：断流发生在 done 之前，必须这时就知道拿什么去续读
+                        try {
+                            const m = JSON.parse(data);
+                            if (m.sessionId) replaySessionId = m.sessionId;
+                            if (typeof m.turnId === 'number') replayTurnId = m.turnId;
+                        } catch (e) {}
+                    } else if (event === 'replay-unavailable') {
+                        replayUnavailable = true;
+                    } else if (event === 'emotion') {
                         emotion = data.trim() || '默认';
                     } else if (event === 'silent') {
                         // 她判断此刻不该开口：安静陪着，不落任何消息
@@ -2234,6 +2317,7 @@ function inferReplyEmotion(text) {
                         // 同会话已有一轮在回复（多标签页/重试）：不重试、不回退，避免重复调用 AI
                         busy = true;
                     } else if (event === 'done') {
+                        doneReceived = true;
                         // v1 扩展：提取 sessionId/turnId 存回
                         try {
                             const doneData = JSON.parse(data);
@@ -2272,13 +2356,69 @@ function inferReplyEmotion(text) {
                     // done / 其他事件忽略，流关闭即结束
                 }
             };
+            let streamBroke = false;
             while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                parseFrames(decoder.decode(value, { stream: true }));
+                let chunk;
+                try {
+                    const r = await reader.read();
+                    if (r.done) break;
+                    chunk = r.value;
+                } catch (netErr) {
+                    // 网络抖动：隧道里那一下。别直接回退整段重新调一次 AI，
+                    // 先问服务端要「还没收到的帧」——它那边其实还在继续生成。
+                    streamBroke = true;
+                    break;
+                }
+                parseFrames(decoder.decode(chunk, { stream: true }));
             }
             // 收尾：把最后不足一帧的残余解完（服务端每帧都以 \n\n 结尾，这里兜底）
             parseFrames(decoder.decode());
+
+            if (streamBroke && !doneReceived && lastSeq > 0 && replaySessionId) {
+                let recovered = false;
+                try {
+                    const q = new URLSearchParams({
+                        sessionId: replaySessionId,
+                        afterSeq: String(lastSeq)
+                    });
+                    if (replayTurnId !== null) q.set('turnId', String(replayTurnId));
+                    const rr = await fetch(BASE_URL + '/diary/companion/stream/replay?' + q.toString(), {
+                        headers: token ? { 'Authorization': token } : {}
+                    });
+                    if (rr.ok && rr.body) {
+                        const rd = rr.body.getReader();
+                        const rdec = new TextDecoder('utf-8');
+                        let rbuf = '';
+                        const feedReplay = (s) => {
+                            rbuf += s;
+                            let k;
+                            while ((k = rbuf.indexOf('\n\n')) !== -1) {
+                                const one = rbuf.slice(0, k);
+                                rbuf = rbuf.slice(k + 2);
+                                let ev = 'message';
+                                const dl = [];
+                                for (const ln of one.split('\n')) {
+                                    if (ln.startsWith('event:')) ev = sseField(ln, 'event:').trim();
+                                    else if (ln.startsWith('data:')) dl.push(sseField(ln, 'data:'));
+                                }
+                                if (ev === 'replay-unavailable') { replayUnavailable = true; return; }
+                                // 复用主解析器：delta 走同一套情绪剥离与打字机，不重复实现
+                                parseFrames(one + '\n\n');
+                            }
+                        };
+                        while (true) {
+                            const r = await rd.read();
+                            if (r.done) break;
+                            feedReplay(rdec.decode(r.value, { stream: true }));
+                        }
+                        feedReplay(rdec.decode());
+                        recovered = !replayUnavailable && raw.trim().length > 0;
+                    }
+                } catch (e) {
+                    console.warn('续读失败，回退整段:', e);
+                }
+                if (!recovered) { if (streamer) streamer.cancel(); throw new Error('断流且续读不可用'); }
+            }
             // 后端说忙：这轮由别的请求负责，直接放弃（绝不走整段回退再调一次 AI）
             if (busy) {
                 companionState.pendingCatchup = false;
@@ -4082,10 +4222,8 @@ function inferReplyEmotion(text) {
     let memCache = null;
     const memMentioned = new Set();
     async function shelfLoadMemories() {
-        try {
-            const res = await api('/memory/list', 'GET');
-            memCache = (res.success && Array.isArray(res.data)) ? res.data : [];
-        } catch (e) { memCache = []; }
+        // 与首屏共用同一个请求：同一次页面生命周期里 /memory/list 只发一次
+        memCache = await loadMemoryList();
     }
     function shelfMemoryRecall(text, days) {
         if (!text || days <= 0) return;

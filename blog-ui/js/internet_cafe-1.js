@@ -135,7 +135,6 @@
 
   var cv = document.getElementById('scene');
   var ctx = cv.getContext('2d');
-  var hudEl = document.getElementById('hud');
   var promptEl = document.getElementById('tvPrompt');
   var fadeEl = document.getElementById('fade');
 
@@ -1028,9 +1027,8 @@
     var inside = !leaving && inX && (yOk || hitWall);
     if (inside !== playerInside) {
       playerInside = inside;
-      if (inside) { playSfx(sfxEnter); hudEl.textContent = '店内 · 点击屏幕进入 berryOS'; }
-      else { playSfx(sfxLeave); hudEl.textContent = '门外 · 走近咖啡厅'; }
-      hudEl.classList.toggle('inside', inside);
+      if (inside) { playSfx(sfxEnter); }
+      else { playSfx(sfxLeave); }
     }
     frontWallOn = !playerInside;
     insideEase = approach(insideEase, playerInside ? 1 : 0, dt * 4);

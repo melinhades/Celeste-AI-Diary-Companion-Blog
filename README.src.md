@@ -1062,32 +1062,49 @@ git push origin feature/your-feature-name
 
 ## 📈 Roadmap
 
+> 这一节用纯文本维护：旧的图片版把文字烧进了 `.webp`，每次改数字都要重出图，
+> 结果 README 长期落后于代码。同步核对日期见本节末尾。
+
 ### Recently Completed
 - [x] Full-link TraceId tracing (filter + MDC + log pattern + response header)
 - [x] AI health indicator driven by circuit-breaker state (`/actuator/health`)
+- [x] Actuator + Prometheus metrics
 - [x] faceEmotion mapping: Plutchik 8-category → diary-page 7-emotion pool
 - [x] RAG retrieval depth: vector cache + time decay (τ=30d) + importance fusion + per-source quota rerank
+- [x] Vector store dual implementation: MySQL (zero-dep default) + Milvus HNSW, with automatic degrade
+- [x] Cross-provider AI fallback chain, per-call budget tiers, embedding LRU, SSE early-start
+- [x] Roundtable streaming host, async judge/summary, isolated side-task executor
+- [x] SSE replay buffer with turn validation and Redis-backed mirror
+- [x] Reproducible offline eval reports (`docs/EVAL_RESULTS.md`)
+- [x] OpenAPI contract via springdoc (`/v3/api-docs`, `/swagger-ui.html`, prod disabled)
 - [x] Security: log desensitization (no full JWT in logs), prod startup secret validation
 - [x] Debug residue cleanup (no `Thread.sleep` debug blocks / `System.out.println` in main sources)
-- [x] Unit tests across auth chain, roundtable engine, emotion pipeline (154 cases)
+- [x] Unit tests across auth chain, roundtable engine, emotion pipeline (**403 cases**, `mvn clean verify`)
+- [x] Blog features: comments, tags, categories
 
 ### Near Term (v1.1)
 - [ ] Monthly snapshot lazy-fill verification + backend restart resilience
 - [ ] Address AI handover doc §6 legacy items
-- [ ] Unit test coverage ≥ 50% (Service layer priority)
+- [ ] JaCoCo coverage gate (Service layer priority) — 用例数已达标，覆盖率尚未量化
 - [ ] Integration tests with Testcontainers (MySQL + Redis)
+- [ ] Production latency table against real upstream (TTFT / total / fallback count)
 
 ### Mid Term (v1.2)
 - [ ] Performance optimization: query + render for large datasets
 - [ ] Enhanced diary→blog workflow (batch publish, scheduling)
-- [ ] Blog features: comments, tags, categories, RSS/Atom feed
+- [ ] RSS/Atom feed
 - [ ] More AI interaction scenarios (prompt templates, few-shot)
 
 ### Long Term (v2.0)
-- [ ] Microservice split: Gateway + Auth + Content + Interaction + Admin
+- [ ] Horizontal scaling: externalize SSE session state and make the API stateless
 - [ ] Community features: lightweight social for blog readers (preserving diary privacy)
 - [ ] Multi-modal AI: image understanding (diary illustrations), voice synthesis
 - [ ] Mobile app (React Native / Flutter) with offline-first sync
+
+> 不做：微服务拆分 / K8s / 分库分表。当前是单实例量级，拆开只会得到四份没法独立验证的服务；
+> 先把状态和会话外置，等真的有水平扩展需求再谈拆分。
+>
+> 最后同步：2026-12-03，HEAD `1abadb5`。
 
 ---
 
@@ -1104,9 +1121,31 @@ git push origin feature/your-feature-name
 | Document | Purpose |
 |----------|---------|
 | [blog-ui/AI交接文档.md](blog-ui/AI交接文档.md) | Detailed dev handover (Aug 2026) |
+| [docs/PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md) | Project map, routes, AI architecture, collaboration rules |
+| [docs/EVAL_RESULTS.md](docs/EVAL_RESULTS.md) | Reproducible offline eval numbers and their limits |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution guidelines |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Exhaustive troubleshooting |
 | [LICENSE](LICENSE) | MIT License |
+
+### Dev quick reference
+
+```bash
+# Frontend has no build step: after editing js/css, refresh the ?v= fingerprint
+python scripts/bump-asset-version.py js/diary.js css/diary.css
+python scripts/bump-asset-version.py --check        # verify all pages share one version
+python scripts/bump-asset-version.py --dry-run js/diary.js
+
+# Offline eval report (also runs in every `mvn test`)
+mvn -pl blog-api -Dtest=EvalSummaryTest -Dsurefire.failIfNoSpecifiedTests=false test
+cat blog-api/target/eval-summary.md
+
+# Full quality gate: tests + Checkstyle + SpotBugs
+mvn clean verify
+```
+
+- API contract (dev/local only, disabled in prod): `/v3/api-docs` and `/swagger-ui.html`.
+- Archived demo pages live in `blog-ui/_demos/`; they use `<base href="../">`
+  and are not linked from the main site. Keep them for reference, don't deploy them as entries.
 
 ---
 

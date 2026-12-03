@@ -3065,26 +3065,54 @@ function stopPeSnow() {
             ntHist = []; ntDreamId = dreamId; ntOpenedFor = dreamId;
             msgs.innerHTML = '';
         }
+        /**
+         * 梦境夜话流式渲染：先占位一个气泡，随后按 delta 增量重绘。
+         * 阻塞版要等整段生成完才出字；流式版第一个 token 就上屏，情绪帧到了还能顺手换立绘。
+         */
+        function streamNightRow(dreamId, say, hist, failText) {
+            var bub = addRow('bl', '……', 'normal');
+            var row = bub.parentNode;
+            var acc = '';
+            var renderPending = false;
+            function paint() {
+                renderPending = false;
+                if (window.TextFx) bub.innerHTML = TextFx.render(TextFx.autoMark(acc));
+                else bub.textContent = acc;
+                msgs.scrollTop = msgs.scrollHeight;
+            }
+            function schedule() {
+                if (renderPending) return;
+                renderPending = true;
+                if (typeof requestAnimationFrame === 'function') requestAnimationFrame(paint);
+                else paint();
+            }
+            ntBusy = true; ntSend.disabled = true;
+            return DiaryApi.dreamNightTalkStream(dreamId, say, hist, function (ev) {
+                if (ev.type === 'emotion') {
+                    var img = row.querySelector('img');
+                    if (ev.data && img) img.src = portrait(ev.data);
+                } else if (ev.type === 'delta') {
+                    acc += ev.data;
+                    schedule();
+                } else if (ev.type === 'done') {
+                    paint();
+                    if (acc.trim()) ntHist.push({ role: 'assistant', content: acc.trim() });
+                } else if (ev.type === 'error' && ev.data !== 'abort') {
+                    if (!acc) { acc = failText; paint(); }
+                }
+            }).finally(function () {
+                paint();
+                ntBusy = false; ntSend.disabled = false; ntInput.focus();
+            });
+        }
+
         function ensureNightOpening() {
             if (!dreams.length) { ntDreamId = null; showEmpty(); return; }
             var id = pick.value || dreams[0].id;
             pick.value = id;
             if (ntOpenedFor === id && msgs.children.length) return;  // 这个梦已经开聊过，保留现场
             resetNight(id);
-            ntBusy = true; ntSend.disabled = true;
-            addRow('bl', '……', 'normal').classList.add('nt-typing');
-            DiaryApi.dreamNightTalk(id, '', [])
-                .then(function (res) {
-                    msgs.innerHTML = '';
-                    if (res && res.success && res.data) {
-                        addRow('bl', res.data.message, res.data.emotion || 'normal');
-                        ntHist.push({ role: 'assistant', content: res.data.message });
-                    } else {
-                        addRow('bl', (res && res.msg) ? res.msg : '……梦太散了，我什么都没抓到。', 'sigh');
-                    }
-                })
-                .catch(function () { msgs.innerHTML = ''; addRow('bl', '……雾太大。靠近火堆再说。', 'sigh'); })
-                .finally(function () { ntBusy = false; ntSend.disabled = false; ntInput.focus(); });
+            streamNightRow(id, '', [], '……雾太大。靠近火堆再说。');
         }
         pick.addEventListener('change', function () { ensureNightOpening(); });
 
@@ -3094,18 +3122,7 @@ function stopPeSnow() {
             ntInput.value = '';
             addRow('user', v);
             ntHist.push({ role: 'user', content: v });
-            ntBusy = true; ntSend.disabled = true;
-            DiaryApi.dreamNightTalk(ntDreamId, v, ntHist)
-                .then(function (res) {
-                    if (res && res.success && res.data) {
-                        addRow('bl', res.data.message, res.data.emotion || 'normal');
-                        ntHist.push({ role: 'assistant', content: res.data.message });
-                    } else {
-                        addRow('bl', (res && res.msg) ? res.msg : '……（她别过脸，没接话。）', 'sigh');
-                    }
-                })
-                .catch(function () { addRow('bl', '……信号断了。像做梦做到一半被人摇醒。', 'worried'); })
-                .finally(function () { ntBusy = false; ntSend.disabled = false; ntInput.focus(); });
+            streamNightRow(ntDreamId, v, ntHist, '……信号断了。像做梦做到一半被人摇醒。');
         }
         ntSend.addEventListener('click', sendNight);
         ntInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') sendNight(); });

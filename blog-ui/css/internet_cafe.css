@@ -50,13 +50,6 @@ h1 {
   font-size: 11px; letter-spacing: .12em; color: #9cb6c9; opacity: .84;
 }
 .hint b { color: #d8c489; font-weight: 400; }
-.hud {
-  position: fixed; right: clamp(20px, 4vw, 64px); bottom: 22px;
-  z-index: 20; pointer-events: none;
-  font-size: 11px; letter-spacing: .16em; color: #a7c2d5;
-  transition: color .4s ease;
-}
-.hud.inside { color: #86ffd9; }
 
 /* ---------- 电视交互提示（JS 每帧定位到屏幕上方） ---------- */
 .tvPrompt {
@@ -200,6 +193,5 @@ h1 {
 
 @media (max-width: 720px) {
   .hint { right: clamp(20px, 4vw, 64px); font-size: 10px; letter-spacing: .06em; line-height: 2.1; }
-  .hud { bottom: auto; top: clamp(72px, 12vh, 104px); font-size: 10px; }
   .src { display: none; }
 }

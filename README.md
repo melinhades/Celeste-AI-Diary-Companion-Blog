@@ -1127,36 +1127,49 @@ git push origin feature/your-feature-name
 
 ## <img src="assets/readme/icons/celeste/roadmap.png" height="25"> <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t486-dark.webp"><img src="assets/readme/t486.webp" width="95" alt="Roadmap"></picture>
 
-### <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t487-dark.webp"><img src="assets/readme/t487.webp" width="176" alt="Recently Completed"></picture>
+> 这一节用纯文本维护：旧的图片版把文字烧进了 `.webp`，每次改数字都要重出图，
+> 结果 README 长期落后于代码。同步核对日期见本节末尾。
 
-- [x] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t488-dark.webp"><img src="assets/readme/t488.webp" width="606" alt="Full-link TraceId tracing (filter + MDC + log pattern + response header)"></picture>
-- [x] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t489-dark.webp"><img src="assets/readme/t489.webp" width="583" alt="AI health indicator driven by circuit-breaker state (/actuator/health)"></picture>
-- [x] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t490-dark.webp"><img src="assets/readme/t490.webp" width="632" alt="faceEmotion mapping: Plutchik 8-category → diary-page 7-emotion pool"></picture>
-- [x] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t491-dark.webp"><img src="assets/readme/t491.webp" width="830" alt="RAG retrieval depth: vector cache + time decay (τ=30d) + importance fusion + per-source quota rerank"></picture>
-- [x] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t492-dark.webp"><img src="assets/readme/t492.webp" width="685" alt="Security: log desensitization (no full JWT in logs), prod startup secret validation"></picture>
-- [x] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t493-dark.webp"><img src="assets/readme/t493.webp" width="758" alt="Debug residue cleanup (no Thread.sleep debug blocks / System.out.println in main sources)"></picture>
-- [x] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t494-dark.webp"><img src="assets/readme/t494.webp" width="665" alt="Unit tests across auth chain, roundtable engine, emotion pipeline (154 cases)"></picture>
+### Recently Completed
+- [x] Full-link TraceId tracing (filter + MDC + log pattern + response header)
+- [x] AI health indicator driven by circuit-breaker state (`/actuator/health`)
+- [x] Actuator + Prometheus metrics
+- [x] faceEmotion mapping: Plutchik 8-category → diary-page 7-emotion pool
+- [x] RAG retrieval depth: vector cache + time decay (τ=30d) + importance fusion + per-source quota rerank
+- [x] Vector store dual implementation: MySQL (zero-dep default) + Milvus HNSW, with automatic degrade
+- [x] Cross-provider AI fallback chain, per-call budget tiers, embedding LRU, SSE early-start
+- [x] Roundtable streaming host, async judge/summary, isolated side-task executor
+- [x] SSE replay buffer with turn validation and Redis-backed mirror
+- [x] Reproducible offline eval reports (`docs/EVAL_RESULTS.md`)
+- [x] OpenAPI contract via springdoc (`/v3/api-docs`, `/swagger-ui.html`, prod disabled)
+- [x] Security: log desensitization (no full JWT in logs), prod startup secret validation
+- [x] Debug residue cleanup (no `Thread.sleep` debug blocks / `System.out.println` in main sources)
+- [x] Unit tests across auth chain, roundtable engine, emotion pipeline (**403 cases**, `mvn clean verify`)
+- [x] Blog features: comments, tags, categories
 
-### <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t495-dark.webp"><img src="assets/readme/t495.webp" width="138" alt="Near Term (v1.1)"></picture>
+### Near Term (v1.1)
+- [ ] Monthly snapshot lazy-fill verification + backend restart resilience
+- [ ] Address AI handover doc §6 legacy items
+- [ ] JaCoCo coverage gate (Service layer priority) — 用例数已达标，覆盖率尚未量化
+- [ ] Integration tests with Testcontainers (MySQL + Redis)
+- [ ] Production latency table against real upstream (TTFT / total / fallback count)
 
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t496-dark.webp"><img src="assets/readme/t496.webp" width="571" alt="Monthly snapshot lazy-fill verification + backend restart resilience"></picture>
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t497-dark.webp"><img src="assets/readme/t497.webp" width="363" alt="Address AI handover doc §6 legacy items"></picture>
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t498-dark.webp"><img src="assets/readme/t498.webp" width="418" alt="Unit test coverage ≥ 50% (Service layer priority)"></picture>
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t499-dark.webp"><img src="assets/readme/t499.webp" width="461" alt="Integration tests with Testcontainers (MySQL + Redis)"></picture>
+### Mid Term (v1.2)
+- [ ] Performance optimization: query + render for large datasets
+- [ ] Enhanced diary→blog workflow (batch publish, scheduling)
+- [ ] RSS/Atom feed
+- [ ] More AI interaction scenarios (prompt templates, few-shot)
 
-### <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t500-dark.webp"><img src="assets/readme/t500.webp" width="129" alt="Mid Term (v1.2)"></picture>
+### Long Term (v2.0)
+- [ ] Horizontal scaling: externalize SSE session state and make the API stateless
+- [ ] Community features: lightweight social for blog readers (preserving diary privacy)
+- [ ] Multi-modal AI: image understanding (diary illustrations), voice synthesis
+- [ ] Mobile app (React Native / Flutter) with offline-first sync
 
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t501-dark.webp"><img src="assets/readme/t501.webp" width="523" alt="Performance optimization: query + render for large datasets"></picture>
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t502-dark.webp"><img src="assets/readme/t502.webp" width="508" alt="Enhanced diary→blog workflow (batch publish, scheduling)"></picture>
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t503-dark.webp"><img src="assets/readme/t503.webp" width="507" alt="Blog features: comments, tags, categories, RSS/Atom feed"></picture>
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t504-dark.webp"><img src="assets/readme/t504.webp" width="512" alt="More AI interaction scenarios (prompt templates, few-shot)"></picture>
-
-### <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t505-dark.webp"><img src="assets/readme/t505.webp" width="146" alt="Long Term (v2.0)"></picture>
-
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t506-dark.webp"><img src="assets/readme/t506.webp" width="576" alt="Microservice split: Gateway + Auth + Content + Interaction + Admin"></picture>
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t507-dark.webp"><img src="assets/readme/t507.webp" width="713" alt="Community features: lightweight social for blog readers (preserving diary privacy)"></picture>
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t508-dark.webp"><img src="assets/readme/t508.webp" width="631" alt="Multi-modal AI: image understanding (diary illustrations), voice synthesis"></picture>
-- [ ] <picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t509-dark.webp"><img src="assets/readme/t509.webp" width="486" alt="Mobile app (React Native / Flutter) with offline-first sync"></picture>
+> 不做：微服务拆分 / K8s / 分库分表。当前是单实例量级，拆开只会得到四份没法独立验证的服务；
+> 先把状态和会话外置，等真的有水平扩展需求再谈拆分。
+>
+> 最后同步：2026-12-03，HEAD `1abadb5`。
 
 ---
 
@@ -1180,7 +1193,29 @@ git push origin feature/your-feature-name
 <tr><td align="left"><a href="CONTRIBUTING.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t520-dark.webp"><img src="assets/readme/t520.webp" width="166" alt="CONTRIBUTING.md"></picture></a></td><td align="left"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t521-dark.webp"><img src="assets/readme/t521.webp" width="201" alt="Contribution guidelines"></picture></td></tr>
 <tr><td align="left"><a href="TROUBLESHOOTING.md"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t522-dark.webp"><img src="assets/readme/t522.webp" width="207" alt="TROUBLESHOOTING.md"></picture></a></td><td align="left"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t523-dark.webp"><img src="assets/readme/t523.webp" width="234" alt="Exhaustive troubleshooting"></picture></td></tr>
 <tr><td align="left"><a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t524-dark.webp"><img src="assets/readme/t524.webp" width="74" alt="LICENSE"></picture></a></td><td align="left"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/t525-dark.webp"><img src="assets/readme/t525.webp" width="101" alt="MIT License"></picture></td></tr>
+<tr><td align="left"><a href="docs/PROJECT_CONTEXT.md">docs/PROJECT_CONTEXT.md</a></td><td align="left">Project map, routes, AI architecture, collaboration rules</td></tr>
+<tr><td align="left"><a href="docs/EVAL_RESULTS.md">docs/EVAL_RESULTS.md</a></td><td align="left">Reproducible offline eval numbers and their limits</td></tr>
 </table>
+
+### Dev quick reference
+
+```bash
+# Frontend has no build step: after editing js/css, refresh the ?v= fingerprint
+python scripts/bump-asset-version.py js/diary.js css/diary.css
+python scripts/bump-asset-version.py --check
+python scripts/bump-asset-version.py --dry-run js/diary.js
+
+# Offline eval report (also runs in every `mvn test`)
+mvn -pl blog-api -Dtest=EvalSummaryTest -Dsurefire.failIfNoSpecifiedTests=false test
+cat blog-api/target/eval-summary.md
+
+# Full quality gate: tests + Checkstyle + SpotBugs
+mvn clean verify
+```
+
+- API contract (dev/local only, disabled in prod): `/v3/api-docs` and `/swagger-ui.html`.
+- Archived demo pages live in `blog-ui/_demos/`; they use `<base href="../">`
+  and are not linked from the main site. Keep them for reference, don't deploy them as entries.
 
 ---
 

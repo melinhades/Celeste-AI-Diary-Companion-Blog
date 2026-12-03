@@ -19,6 +19,7 @@ window.DiaryApi = (function () {
     var HISTORY_KEEP = 10;              // 随请求上送的历史轮数
     var EMOTION_TEXT_MAX = 1500;        // 情绪分析正文上限
     var REFLECT_TEXT_MAX = 1200;        // 快照寄语正文上限
+    var SSE_STALL_MS = 30000;           // 超过这么久没有新帧就判定断流
 
     /** 统一入口：api() 缺席（脚本加载顺序异常）也不抛错 */
     function call(path, method, body, timeoutMs) {
@@ -32,6 +33,90 @@ window.DiaryApi = (function () {
     }
     function clamp(text, max) {
         return String(text || '').slice(0, max);
+    }
+
+    /**
+     * SSE 通用管道：POST + text/event-stream，逐帧回调 onEvent({ type, data })。
+     * 帧类型由后端决定（emotion / delta / done / error），这里只负责切帧与错误归一：
+     * 任何失败（HTTP 非 2xx、断流、30s 无新帧）都会补一帧 error，调用方无需 try/catch。
+     * 两个流式接口共用，避免各写一套切帧逻辑（之前 badeline 独占一份）。
+     */
+    function postSse(path, payload, onEvent, externalCtrl) {
+        var emit = typeof onEvent === 'function' ? onEvent : function () {};
+        if (typeof fetch !== 'function') {
+            emit({ type: 'error', data: '网络错误' });
+            return Promise.resolve();
+        }
+        var headers = { 'Content-Type': 'application/json' };
+        var token = null;
+        try { token = localStorage.getItem('token'); } catch (e) {}
+        if (token) headers['Authorization'] = token;
+
+        var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        // 页面可以把同一轮的 AbortController 交进来（日记页的「打断」按钮复用 Madeline 那套）
+        if (externalCtrl) {
+            if (externalCtrl.signal.aborted) { try { ctrl && ctrl.abort(); } catch (e) {} }
+            else if (ctrl) externalCtrl.signal.addEventListener('abort', function () { try { ctrl.abort(); } catch (e) {} });
+        }
+        var stallTimer = null;
+        function armStall() {
+            if (!ctrl) return;
+            clearTimeout(stallTimer);
+            stallTimer = setTimeout(function () {
+                try { ctrl.abort(); } catch (e) {}
+            }, SSE_STALL_MS);
+        }
+        function parseFrame(frame) {
+            var event = 'message', data = [];
+            frame.split(/\r?\n/).forEach(function (line) {
+                if (line.indexOf('event:') === 0) event = line.slice(6).trim();
+                else if (line.indexOf('data:') === 0) data.push(line.slice(5).replace(/^ /, ''));
+            });
+            if (!data.length) return;
+            emit({ type: event, data: data.join('\n') });
+        }
+
+        armStall();
+        return fetch((typeof BASE_URL !== 'undefined' ? BASE_URL : '') + path, {
+            method: 'POST',
+            headers: headers,
+            signal: ctrl ? ctrl.signal : undefined,
+            body: JSON.stringify(payload)
+        }).then(function (resp) {
+            if (!resp.ok || !resp.body) throw new Error('流式不可用 HTTP ' + resp.status);
+            var reader = resp.body.getReader();
+            var decoder = new TextDecoder('utf-8');
+            var buf = '';
+            function pump() {
+                return reader.read().then(function (chunk) {
+                    if (chunk.done) {
+                        buf += decoder.decode();
+                        if (buf.trim()) parseFrame(buf);
+                        return;
+                    }
+                    armStall();
+                    buf = (buf + decoder.decode(chunk.value, { stream: true })).replace(/\r\n/g, '\n');
+                    var idx;
+                    while ((idx = buf.indexOf('\n\n')) >= 0) {
+                        parseFrame(buf.slice(0, idx));
+                        buf = buf.slice(idx + 2);
+                    }
+                    return pump();
+                });
+            }
+            return pump();
+        }).catch(function (err) {
+            // 外部（打断按钮）主动掐断 → 报 abort，调用方据此保留已显示内容且不提示失败
+            var byUser = !!(externalCtrl && externalCtrl.signal.aborted);
+            emit({
+                type: 'error',
+                data: byUser ? 'abort'
+                    : ((err && err.name === 'AbortError') ? 'timeout'
+                    : ((err && err.message) || '网络错误'))
+            });
+        }).finally(function () {
+            clearTimeout(stallTimer);
+        });
     }
 
     return {
@@ -92,85 +177,11 @@ window.DiaryApi = (function () {
          * 帧类型 emotion / delta / done / error；任何失败（HTTP、断流、超时）都会补一帧 error。
          */
         badelineChatStream: function (message, historyList, heartsPayload, onEvent, externalCtrl) {
-            var emit = typeof onEvent === 'function' ? onEvent : function () {};
-            if (typeof fetch !== 'function') {
-                emit({ type: 'error', data: '网络错误' });
-                return Promise.resolve();
-            }
-            var headers = { 'Content-Type': 'application/json' };
-            var token = null;
-            try { token = localStorage.getItem('token'); } catch (e) {}
-            if (token) headers['Authorization'] = token;
-
-            var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            // 页面可以把同一轮的 AbortController 交进来（日记页的「打断」按钮复用 Madeline 那套）
-            if (externalCtrl) {
-                if (externalCtrl.signal.aborted) { try { ctrl && ctrl.abort(); } catch (e) {} }
-                else if (ctrl) externalCtrl.signal.addEventListener('abort', function () { try { ctrl.abort(); } catch (e) {} });
-            }
-            var stallTimer = null;
-            function armStall() {
-                if (!ctrl) return;
-                clearTimeout(stallTimer);
-                stallTimer = setTimeout(function () {
-                    try { ctrl.abort(); } catch (e) {}
-                }, 30000);
-            }
-            function parseFrame(frame) {
-                var event = 'message', data = [];
-                frame.split(/\r?\n/).forEach(function (line) {
-                    if (line.indexOf('event:') === 0) event = line.slice(6).trim();
-                    else if (line.indexOf('data:') === 0) data.push(line.slice(5).replace(/^ /, ''));
-                });
-                if (!data.length) return;
-                emit({ type: event, data: data.join('\n') });
-            }
-
-            armStall();
-            return fetch((typeof BASE_URL !== 'undefined' ? BASE_URL : '') + '/diary/badeline-chat/stream', {
-                method: 'POST',
-                headers: headers,
-                signal: ctrl ? ctrl.signal : undefined,
-                body: JSON.stringify({
-                    message: message,
-                    history: recentHistory(historyList),
-                    hearts: heartsPayload
-                })
-            }).then(function (resp) {
-                if (!resp.ok || !resp.body) throw new Error('流式不可用 HTTP ' + resp.status);
-                var reader = resp.body.getReader();
-                var decoder = new TextDecoder('utf-8');
-                var buf = '';
-                function pump() {
-                    return reader.read().then(function (chunk) {
-                        if (chunk.done) {
-                            buf += decoder.decode();
-                            if (buf.trim()) parseFrame(buf);
-                            return;
-                        }
-                        armStall();
-                        buf = (buf + decoder.decode(chunk.value, { stream: true })).replace(/\r\n/g, '\n');
-                        var idx;
-                        while ((idx = buf.indexOf('\n\n')) >= 0) {
-                            parseFrame(buf.slice(0, idx));
-                            buf = buf.slice(idx + 2);
-                        }
-                        return pump();
-                    });
-                }
-                return pump();
-            }).catch(function (err) {
-                // 外部（打断按钮）主动掐断 → 报 abort，调用方据此保留已显示内容且不提示失败
-                var byUser = !!(externalCtrl && externalCtrl.signal.aborted);
-                emit({
-                    type: 'error',
-                    data: byUser ? 'abort'
-                        : ((err && err.name === 'AbortError') ? 'timeout'
-                        : ((err && err.message) || '网络错误'))
-                });
-            }).finally(function () {
-                clearTimeout(stallTimer);
-            });
+            return postSse('/diary/badeline-chat/stream', {
+                message: message,
+                history: recentHistory(historyList),
+                hearts: heartsPayload
+            }, onEvent, externalCtrl);
         },
         /** 梦境夜话：message 传空串 = 请她主动开一次口 */
         dreamNightTalk: function (dreamId, message, historyList) {
@@ -179,6 +190,17 @@ window.DiaryApi = (function () {
                 message: message || '',
                 history: recentHistory(historyList)
             }, 20000);
+        },
+        /**
+         * 梦境夜话流式版：帧类型 emotion / delta / done / error（done.data 里带 dreamId）。
+         * 阻塞版等整段生成完才返回，流式版第一个 token 就能上屏。
+         */
+        dreamNightTalkStream: function (dreamId, message, historyList, onEvent, externalCtrl) {
+            return postSse('/diary/dream-night-talk/stream', {
+                dreamId: dreamId,
+                message: message || '',
+                history: recentHistory(historyList)
+            }, onEvent, externalCtrl);
         },
 
         // ===== 收集物计数 =====

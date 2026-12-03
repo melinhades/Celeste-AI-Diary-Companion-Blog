@@ -145,6 +145,16 @@ function bindAccount(account, nickname) {
 /** 登出：只作废展示缓存，保留本地游戏进度，同账号回来仍可续上 */
 function clearSessionDisplayStorage() {
     SESSION_DISPLAY_KEYS.forEach(k => localStorage.removeItem(k));
+    // 明信片改成按账号分键存（dailyPostcardCache::<account>），上面那条全局键已经删不到东西了，
+    // 这里把整族一起清掉，保证登出后这台设备上不残留任何人当天的明信片正文
+    try {
+        const stale = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.indexOf('dailyPostcardCache::') === 0) stale.push(k);
+        }
+        stale.forEach(k => localStorage.removeItem(k));
+    } catch (e) { /* 隐私模式：静默降级 */ }
 }
 
 /**

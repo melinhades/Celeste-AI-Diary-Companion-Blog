@@ -14,12 +14,15 @@
             display:flex;
             flex-direction:column;
             justify-content:center;
-            padding:12px 22px 48px;
+            /* 四边都要让开纸的毛边，字压到边线上会显得像溢出 */
+            padding:40px 46px 62px;
             z-index:10001;
-            background:none;
+            /* 纸面：羽毛随笔是「写在纸上的大字」，底图不能透明；
+               透明的只是中间那块写字区（textarea），两者不是一回事 */
+            background:url('../celeste-gui/poempage.webp') center/100% 100% no-repeat;
             border:none;
             border-radius:0;
-            filter:none;
+            filter:drop-shadow(0 8px 32px rgba(0,0,0,.6));
             opacity:0;
             /* 与 #postcard-container 相同的出场方向、位移与倾角 */
             transform:translate(-50%,-50%) translateX(-120%) rotate(-8deg);
@@ -58,7 +61,7 @@
             pointer-events:none;
             z-index:0;
         }
-        /* 透明写字区：字号跟着卡片宽度走，约 30 字正好把整张卡写满 */
+        /* 写字区仍然透明：纸面由父级铺，文字直接落在纸上，像钢笔写在明信片背面 */
         #featherInput {
             flex:1 1 auto;
             width:100%;
@@ -72,42 +75,43 @@
             resize:none;
             overflow-y:auto;
             scrollbar-width:none;
-            color:rgba(255,246,228,.95);
-            caret-color:#ffd96b;
+            /* 纸是米色的，字必须是深墨色；原来那套浅金白是给全黑底用的，放纸上会看不见 */
+            color:#3a2018;
+            caret-color:#8a4a2f;
             font-family:'Renogare','CelesteZH','Microsoft YaHei',sans-serif;
             font-size:calc(min(90vw, 720px) / 9.4);
             line-height:1.2;
             letter-spacing:.01em;
-            text-shadow:0 2px 18px rgba(0,0,0,.5);
+            text-shadow:none;
         }
         #featherInput::-webkit-scrollbar { display:none; }
         #featherInput:focus { outline:none; }
         #featherSave {
             position:absolute;
-            right:22px;
-            bottom:14px;
+            right:40px;
+            bottom:26px;
             padding:7px 22px;
-            border:1px solid rgba(255,220,150,.42);
+            border:1px solid rgba(90,62,54,.38);
             border-radius:999px;
-            background:rgba(18,12,28,.32);
-            color:rgba(255,236,190,.95);
+            background:rgba(255,248,240,.55);
+            color:#6b4a38;
             font-family:'Renogare','CelesteZH','Microsoft YaHei',sans-serif;
             font-size:14px;
             letter-spacing:.18em;
             cursor:pointer;
             transition:background .18s ease, border-color .18s ease, transform .18s ease;
         }
-        #featherSave:hover:not(:disabled) { background:rgba(255,214,110,.18); border-color:rgba(255,224,160,.8); transform:translateY(-1px); }
+        #featherSave:hover:not(:disabled) { background:rgba(196,168,130,.42); border-color:rgba(90,62,54,.6); transform:translateY(-1px); }
         #featherSave:disabled { opacity:.5; cursor:default; }
         #featherToast {
             position:absolute;
             left:50%;
-            bottom:16px;
+            bottom:28px;
             transform:translateX(-50%);
             font-family:'Renogare','CelesteZH','Microsoft YaHei',sans-serif;
             font-size:12px;
             letter-spacing:.08em;
-            color:rgba(255,232,168,.9);
+            color:#8a6f5c;
         }
-        #featherToast.is-error { color:#ff8a80; }
+        #featherToast.is-error { color:#c0392b; }
     

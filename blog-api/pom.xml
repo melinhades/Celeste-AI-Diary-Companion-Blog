@@ -92,6 +92,14 @@
             <artifactId>spring-boot-starter-websocket</artifactId>
         </dependency>
 
+        <!-- OpenAPI 契约：从 Controller 注解自动生成 /v3/api-docs 与 /swagger-ui.html。
+             prod 由 application-prod.yml 默认关闭（不对外暴露端点清单），
+             dev/local 默认开启；登录拦截器是白名单式，文档路径天然放行。 -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+        </dependency>
+
         <!-- 架构守护测试（ArchitectureTest）：包级循环依赖 + Controller 不得直连 Mapper -->
         <dependency>
             <groupId>com.tngtech.archunit</groupId>

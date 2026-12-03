@@ -51,26 +51,21 @@ class WebAssetVersionTest {
         // 资源路径 -> 版本号 -> 出现该版本的页面集合
         Map<String, Map<String, Set<String>>> versions = new TreeMap<>();
 
-        List<Path> pages;
-        try (Stream<Path> stream = Files.list(UI_DIR)) {
-            pages = stream.filter(p -> p.toString().endsWith(".html")).toList();
-        }
-
-        for (Path page : pages) {
+        for (Path page : allPages()) {
             String html = Files.readString(page, StandardCharsets.UTF_8);
             Matcher m = REF.matcher(html);
             while (m.find()) {
                 String ref = m.group(1);
                 int q = ref.indexOf(VER_MARK);
                 if (q < 0) {
-                    noVersion.add(page.getFileName() + " -> " + ref);
+                    noVersion.add(UI_DIR.relativize(page) + " -> " + ref);
                     continue;
                 }
                 String assetPath = ref.substring(0, q);
                 String version = ref.substring(q + VER_MARK.length());
                 versions.computeIfAbsent(assetPath, k -> new TreeMap<>())
                         .computeIfAbsent(version, k -> new TreeSet<>())
-                        .add(page.getFileName().toString());
+                        .add(UI_DIR.relativize(page).toString());
             }
         }
 
@@ -84,5 +79,50 @@ class WebAssetVersionTest {
         String report = "缺版本号 " + noVersion.size() + " 处：" + noVersion
                 + "\n版本号不一致 " + inconsistent.size() + " 个：" + inconsistent;
         assertTrue(noVersion.isEmpty() && inconsistent.isEmpty(), report);
+    }
+
+    /**
+     * 引用的 js/css 必须真实存在。
+     * <p>
+     * 能抓到两类事故：文件被删/改名但引用没跟着改（404），以及页面搬进子目录后
+     * 相对路径没修（比如归档到 {@code _demos/} 却忘了加 {@code <base href="../">}）。
+     * 版本号一致不代表路径对，这两条要分开查。
+     */
+    @Test
+    @DisplayName("引用的 js/css 文件必须真实存在")
+    void assetReferences_mustPointToExistingFiles() throws IOException {
+        Assumptions.assumeTrue(Files.isDirectory(UI_DIR), "未找到 blog-ui 目录，跳过该门禁");
+
+        List<String> missing = new ArrayList<>();
+        for (Path page : allPages()) {
+            String html = Files.readString(page, StandardCharsets.UTF_8);
+            Matcher m = REF.matcher(html);
+            while (m.find()) {
+                String ref = m.group(1);
+                int q = ref.indexOf(VER_MARK);
+                String assetPath = q < 0 ? ref : ref.substring(0, q);
+                // 子目录页面通过 <base href="../"> 解析，资源仍在 blog-ui 根下
+                Path resolved = UI_DIR.resolve(assetPath).normalize();
+                if (!Files.isRegularFile(resolved)) {
+                    missing.add(UI_DIR.relativize(page) + " -> " + assetPath);
+                }
+            }
+        }
+        assertTrue(missing.isEmpty(), "引用了不存在的资源 " + missing.size() + " 处：" + missing);
+    }
+
+    /** 顶层页面 + 归档目录（递归一层），让归档页也受同一套门禁约束 */
+    private static List<Path> allPages() throws IOException {
+        List<Path> pages = new ArrayList<>();
+        try (Stream<Path> stream = Files.list(UI_DIR)) {
+            stream.filter(p -> p.toString().endsWith(".html")).forEach(pages::add);
+        }
+        Path demos = UI_DIR.resolve("_demos");
+        if (Files.isDirectory(demos)) {
+            try (Stream<Path> stream = Files.list(demos)) {
+                stream.filter(p -> p.toString().endsWith(".html")).forEach(pages::add);
+            }
+        }
+        return pages;
     }
 }

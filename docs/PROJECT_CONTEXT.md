@@ -1,7 +1,7 @@
 # 项目上下文速记（PROJECT CONTEXT）
 
 > 用途：新会话 / 上下文丢失时，让 AI 用 3 分钟恢复对项目的认知。
-> 最后核对：2026-11-23，HEAD = `5323442 docs(readme): My Space 统计项改为金羽毛`
+> 最后核对：2026-12-03，HEAD = `1abadb5`（核对时工作区有未提交改动，见 §9）
 > 维护方式：结构或主线发生变化时更新本文件；日常琐碎改动不必写。
 
 ---
@@ -96,10 +96,16 @@ blog/
 - **情绪体系有两套，别混**：日记页 7 值（默认/可爱/不安/不开心/惊讶/怨恨/无语，非法回落默认）；Badeline 15 态（回复前缀 `[emotion:xxx]` 驱动立绘 + 语音）。
 - **RAG**：`MemoryServiceImpl.searchContext()` → `ContextChunk{source,text,label,relevanceScore}`；打分含相似度阈值 0.3、时间衰减 τ=30 天、分源配额 memory/diary/lore = 0.4/0.4/0.2。
 - **向量存储（双实现，可切）**：接口 `service/vector/VectorStore`。
-  - `MysqlVectorStore`（默认）：TEXT 列存 JSON 向量 + 进程内 10 分钟缓存 + 全量余弦。
+  - `MysqlVectorStore`（dev 默认）：TEXT 列存 JSON 向量 + 进程内 30 分钟分片缓存 + **按时间倒序的 200/300/500 候选窗口**（不是全表扫描）；`rag.recall.*` 有 2000 硬上限钳制，缓存片上限 512 + LRU 淘汰。三个集合都必须带 ORDER BY，否则窗口被最早的数据占满。
   - `MilvusVectorStore`：HNSW + COSINE，按 `user_id` 标量过滤做 ANN → 按主键回 MySQL 回表 → 同一份 `RetrievalScorer` 精排；异常熔断 60s 自动降级 MySQL；启动异步回填存量向量。
-  - 开关 `rag.vector.store=mysql|milvus`（默认 mysql，零外部依赖）。Milvus 起法：`docker compose -f docker-compose.milvus.yml up -d`。
-  - **坑**：`milvus-sdk-java` 传递依赖带进 `jackson-dataformat-xml`，会让 Spring MVC 把所有接口的响应变成 XML，pom 里已排除，别去掉。
+  - 开关 `rag.vector.store`：`application.properties` 默认 `mysql`；**`application-prod.yml` 默认 `milvus`**，可用 `RAG_VECTOR_STORE` 覆盖。
+  - 是否真的装配 Milvus 由 `config/MilvusEnabledCondition` 判定：开关 = milvus **且** 注入了 `MILVUS_TOKEN` 或非回环 `MILVUS_HOST`。缺配置时退回 MySQL 并打 WARN——否则每次检索都会先撞一次连接超时才降级。
+  - Milvus 起法：`docker compose -f docker-compose.milvus.yml up -d`。
+  - **坑**：`milvus-sdk-java` 传递依赖带进 `jackson-dataformat-xml`，会让 Spring MVC 把所有接口的响应变成 XML，pom 里已排除，别去掉。`springdoc` 也验过不带它（`OpenApiContractTest` 有断言）。
+- **SSE 断流续读**：`service/ai/SseReplayBuffer`（进程内，轮次校验 + 容量淘汰 + 5 分钟保留）。
+  - `SseReplayMirror` / `RedisSseReplayMirror`：`sse.replay.mirror=redis` 时把**已完成轮次**的快照写 Redis（默认 `memory` 零依赖）；实例重启/多实例时本地无记录会回源补发。LIVE 帧不做外部持久化。
+  - 后端 `DiaryServiceImpl` 首帧发 `meta`（sessionId/turnId），每帧带 `id: <seq>`；`GET /diary/companion/stream/replay` 按 afterSeq 补帧。
+  - 前端 `diary.js` 解析 `id:`/`meta`，`reader.read()` 断流时先试一次 replay，不可用才回退整段接口。圆桌有自有的「连接代际 + 重连宽限补发」，语义不同，**不要套用**这套单轮 afterSeq 模型。
 
 ## 7. 配置与密钥（不要写进文档、不要提交）
 
@@ -111,18 +117,30 @@ blog/
 ## 8. 质量门
 
 - `mvn verify` 即全量校验：编译 + 单测 + **Checkstyle**（`checkstyle.xml`，verify 阶段 failOnViolation）+ **SpotBugs**（Medium 阈值，`spotbugs-excludes.xml`）。
-- 测试：`blog-api/src/test` 下 24 个测试类，覆盖鉴权链、圆桌引擎、情绪管线、RAG 打分、架构约束（`ArchitectureTest`）；`RoundtableEngineE2eTest` 依赖外部 AI，CI 排除。
+- 测试：`blog-api/src/test` 下 50+ 个测试类，覆盖鉴权链、圆桌引擎、情绪管线、RAG 打分、向量兜底、SSE 回放、静态资源门禁（`WebAssetVersionTest`）、架构约束（`ArchitectureTest`）。
+- **`RoundtableEngineE2eTest` 不依赖外部 AI**：它用脚本化 `ScriptedAiClient`，纯内存可跑。CI 里若仍写着「依赖外部 AI 所以跳过」，那是旧注释，别照抄。
+- 评测：`ContextRetentionBenchTest` 默认跑并出 `target/context-retention-report.md`；`EvalSummaryTest` 出 `target/eval-summary.md`；`RAGEvalTest` 需 `-Deval=true`；`LlmJudgeBlindEvalTest` 是 opt-in 骨架（`-Deval.judge=true`），**尚未接线，开启会显式抛错**。汇总见 `docs/EVAL_RESULTS.md`。
 - CI：`.github/workflows/ci.yml`（JDK17 + `mvn clean verify -B`）、`qodana_code_quality.yml`（Qodana 基线扫描）。
 
-## 9. 当前进行中的改动（截至 2026-11-23，未提交）
+## 9. 当前工作区状态（截至 2026-12-03，未提交）
 
-主线：**用户自定义 AI 端点（OpenAI 兼容）+ BYOK 体验升级**
+**两条未提交主线叠在一起，提交时务必分块**，别一把 `git add .`：
 
-- `SysUser` 新增 `apiBaseUrl` / `apiModel`；对应迁移 `sql/migration-sysuser-add-ai-endpoint.sql`（未跟踪）。
-- `AiClient` +145 行：`sanitizeBaseUrl()`、`isPrivateHost()` **默认拒绝本机/内网地址防 SSRF**（`ai.allow-private-base-url=true` 可放开）、`probeKey` / `probeModels` / `listModels` / `testKeyModel`。
-- `SysUserServiceImpl`、`UserController`、`ChatParam` 配套改造；`ChatServiceImpl` +57 行。
-- `api-key-setup-enhanced.html` 改造为可选择端点 + 拉模型列表；其余 16 个 html 只是同步 `?v=` 资源指纹。
-- 另一条：`.trae/specs/fix-security-and-redis-failopen/spec.md` 有 1 行改动（Redis fail-open 相关）。
+1. **四页 AI 延迟优化 + Milvus/Zilliz 验证**（更早的会话，约 25 个文件）：
+   `AiClient`（预算分档 / embed LRU / 降级链）、`RoundtableEngine`（流式主持、旁路线程池隔离）、
+   `DiaryServiceImpl`（SSE 早启）、`diary.js`（铭记预热）、`SdkMilvusGateway`、
+   `application.properties` / `config/application-local.properties`、多个测试存根。
+   详见 `.trae/specs/ai-latency-four-pages.md`。
+2. **六项迭代收口**（本轮，2026-12-03）：
+   - README / README.src Roadmap 改纯文本并与代码对齐（383 用例、勾掉已完成项、删微服务拆分）。
+   - 向量：`prod` 默认 milvus + `MilvusEnabledCondition` 配置守卫；MySQL 版加 2000 候选钳制、512 缓存片上限、lore ORDER BY。
+   - SSE：`SseReplayMirror` / `RedisSseReplayMirror`（默认关）+ `SseReplaySnapshot`；后端首帧 `meta`；前端 `diary.js` 断流先试 replay（指纹 `v=20261203a`）。
+   - 评测：`EvalSummaryTest` → `target/eval-summary.md`；`docs/EVAL_RESULTS.md`；`LlmJudgeBlindEvalTest` opt-in 骨架。
+   - 前端维护面：6 个零引用 demo 页归档到 `blog-ui/_demos/`（带 `<base href="../">`）、`scripts/bump-asset-version.py`、`WebAssetVersionTest` 扩展。
+   - OpenAPI：父 pom 锁 springdoc 2.3.0、blog-api 加依赖、`OpenApiConfig`、dev 开 / prod 关、`OpenApiContractTest`。
+
+**注意**：`LlmJudgeBlindEvalTest` 是未接线的骨架，别在文档里声称「双盲 Δ 已有数字」。
+**8888 后端仍是旧代码，要重启才生效。**
 
 ## 10. 协作铁律（血泪教训，改代码前必看）
 

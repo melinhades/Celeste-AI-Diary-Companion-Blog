@@ -29,6 +29,8 @@ window.Store = (function () {
         DIARY_CHAT_SESSION_ID: 'diaryChatSessionId',
         DIARY_FAREWELL: 'diaryFarewell',
         POSTCARD_DATE: 'postcardDate',        // 每日明信片「今天已弹过」
+        // 历史键名，已停用：明信片改成按账号分键存 dailyPostcardCache::<account>，
+        // 见 diary.js postcardCacheKey()（分键后切号天然不串，也就不必再靠删键兜底）
         DAILY_POSTCARD_CACHE: 'dailyPostcardCache',
         // 草莓钱包
         BERRY_BALANCE: 'berryBalance',
