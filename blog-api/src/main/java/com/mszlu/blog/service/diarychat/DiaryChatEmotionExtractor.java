@@ -407,7 +407,7 @@ public class DiaryChatEmotionExtractor {
         msgs.add(new AiMessage("user", prompt));
 
         try {
-            String raw = aiClient.chat(msgs, true, aiClient.getFastModel(), userId);
+            String raw = aiClient.chatQuick(msgs, true, aiClient.getFastModel(), userId);
             if (raw != null) {
                 JSONObject obj = JSON.parseObject(raw.trim());
                 result.put("plutchikPrimary", obj.getString("plutchik_primary"));

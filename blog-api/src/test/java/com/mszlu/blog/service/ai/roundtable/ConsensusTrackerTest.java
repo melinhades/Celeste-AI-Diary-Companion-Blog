@@ -30,7 +30,7 @@ class ConsensusTrackerTest {
 
     @Test
     void validJson_populatesConsensusDisagreementsFocus() {
-        when(aiClient.chat(anyList(), eq(true), any(), any())).thenReturn(
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn(
                 "{\"consensus\":[\"先接纳情绪再行动\"],\"disagreements\":[\"是否该靠外部压力\"],\"focusPoint\":\"接纳情绪\",\"consensusScore\":72}");
         sp("madeline", "玛德琳", "我觉得先接纳情绪");
         sp("theo", "西奥", "同意，先接纳");
@@ -43,7 +43,7 @@ class ConsensusTrackerTest {
 
     @Test
     void aiNull_fallbackDetectsAgreementAndDisagreement() {
-        when(aiClient.chat(anyList(), eq(true))).thenReturn(null);
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn(null);
         sp("madeline", "玛德琳", "先接纳情绪再行动");
         sp("theo", "西奥", "同意，接纳情绪是第一步");
         sp("badeline", "暗面琳", "但是靠外部压力也有用");
@@ -55,7 +55,7 @@ class ConsensusTrackerTest {
 
     @Test
     void brokenJson_fallback() {
-        when(aiClient.chat(anyList(), eq(true))).thenReturn("<<<not json");
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn("<<<not json");
         sp("madeline", "玛德琳", "行动起来");
         Map<String, Object> pulse = tracker.update(session);
         assertNotNull(pulse.get("consensus"));
@@ -65,7 +65,7 @@ class ConsensusTrackerTest {
 
     @Test
     void emptyTranscript_returnsEmptyPulse() {
-        when(aiClient.chat(anyList(), eq(true))).thenReturn("{}");
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn("{}");
         Map<String, Object> pulse = tracker.update(session);
         assertNotNull(pulse.get("consensus"));
     }

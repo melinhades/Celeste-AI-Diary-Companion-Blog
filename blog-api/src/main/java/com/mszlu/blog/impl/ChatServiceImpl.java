@@ -124,7 +124,10 @@ public class ChatServiceImpl implements ChatService {
         compact.add(new AiMessage("user", content));
 
         // 3. 调 AI（JSON 模式：回复 + 情绪一起给）
-        AiClient.AiReply aiReply = aiClient.chatDetailed(messages, compact, true, aiClient.getModel(), userId, 0);
+        // 用 QUICK 预算：这是「回一句话」，正常 1-3s 就该回。主模型排队时不该陪它等满 30s，
+        // 9s 没动静就换备选——备选实测 1.3s 就能出话，用户感知从「卡死」变「慢了一点」。
+        AiClient.AiReply aiReply = aiClient.chatDetailed(messages, compact, true, aiClient.getModel(), userId, 0,
+                AiClient.Budget.QUICK);
         String raw = aiReply.content;
         if (raw == null) {
             releaseIdem(idemKey);
@@ -153,7 +156,7 @@ public class ChatServiceImpl implements ChatService {
         // 用 compact 而不是完整 messages：走到这一步说明模型已经没吐出可用 JSON，
         // 再喂一遍几千字人设大概率还是同样的结果，短人设反而更容易拿到一句人话。
         if (reply.isEmpty() || reply.startsWith("{")) {
-            String fallback = aiClient.chat(compact, false, aiClient.getModel(), userId, 0);
+            String fallback = aiClient.chatQuick(compact, false, aiClient.getModel(), userId);
             if (fallback != null && !fallback.isBlank()) {
                 reply = fallback.trim();
                 emotion = "默认";

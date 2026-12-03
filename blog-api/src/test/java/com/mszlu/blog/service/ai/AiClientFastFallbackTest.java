@@ -339,6 +339,80 @@ class AiClientFastFallbackTest {
         assertEquals(0, fastCalls.get());
     }
 
+    @Test
+    @DisplayName("chatQuick 用短预算：上游挂住时 9s 档位立刻换家，不等默认 30s")
+    void chatQuick_usesQuickBudget_notDefaultReadTimeout() {
+        // 默认读超时给足 3s，短预算压到 400ms：若代码没走 quick 档，耗时会 >= 3s
+        ReflectionTestUtils.setField(client, "quickBudgetMs", 400);
+        ReflectionTestUtils.setField(client, "readTimeout", 3000);
+        client.init();
+        useSlowMainHandler(exchange -> awaitRelease());
+
+        long start = System.currentTimeMillis();
+        String reply = client.chatQuick(
+                Collections.singletonList(new AiMessage("user", "在吗")), false, "main-model", null);
+        long cost = System.currentTimeMillis() - start;
+
+        assertEquals("来自快模型", reply, "短预算超时后必须由备选接住");
+        assertTrue(cost < 2000, "应该按 400ms 预算放弃，实际 " + cost + "ms");
+    }
+
+    @Test
+    @DisplayName("超时不原地重试：排队时重试同一家只是把 30s 变成 60s")
+    void chat_onTimeout_doesNotRetrySameModel() {
+        ReflectionTestUtils.setField(client, "maxRetries", 2);
+        ReflectionTestUtils.setField(client, "quickBudgetMs", 400);
+        client.init();
+        useSlowMainHandler(exchange -> awaitRelease());
+
+        String reply = client.chatQuick(
+                Collections.singletonList(new AiMessage("user", "在吗")), false, "main-model", null);
+
+        assertEquals("来自快模型", reply);
+        assertEquals(1, mainCalls.get(), "超时后不许再打同一个模型，重试次数只留给 5xx");
+    }
+
+    @Test
+    @DisplayName("5xx 仍然原地重试：对方可能只是瞬断")
+    void chat_on5xx_stillRetriesSameModel() {
+        ReflectionTestUtils.setField(client, "maxRetries", 2);
+        client.init();
+        replaceContext("/main/chat/completions", exchange -> {
+            mainCalls.incrementAndGet();
+            reply(exchange, 500, "{\"error\":\"boom\"}");
+        });
+
+        client.chat(Collections.singletonList(new AiMessage("user", "在吗")), false, "main-model");
+
+        assertEquals(3, mainCalls.get(), "maxRetries=2 表示总共试 3 次");
+    }
+
+    @Test
+    @DisplayName("同一句话 embed 两次只打一次网络：一轮对话里 getRelevant 与 searchContext 会各问一次")
+    void embed_sameTextTwice_hitsCache() {
+        AtomicInteger embedCalls = new AtomicInteger();
+        replaceContext("/embed/embeddings", exchange -> {
+            embedCalls.incrementAndGet();
+            reply(exchange, 200, "{\"data\":[{\"embedding\":[0.1,0.2,0.3]}]}");
+        });
+        ReflectionTestUtils.setField(client, "baseUrl",
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/embed");
+        ReflectionTestUtils.setField(client, "embedBaseUrl", "");
+        ReflectionTestUtils.setField(client, "embedCacheSize", 16);
+        ReflectionTestUtils.setField(client, "embedCacheTtlMs", 60_000L);
+        client.init();
+
+        long hits0 = client.embedCacheHits();
+        float[] first = client.embed("今天又爬到山腰就停了", null);
+        // 空白差异必须归一化掉，否则缓存形同虚设
+        float[] second = client.embed("  今天又爬到山腰就停了  ", null);
+
+        assertEquals(3, first.length);
+        assertEquals(1, embedCalls.get(), "第二次必须命中缓存，不能重复打网络");
+        assertEquals(1, client.embedCacheHits() - hits0, "命中计数要能读出来供排障");
+        assertEquals(first[0], second[0], 1e-6);
+    }
+
     private void useSlowMainHandler(com.sun.net.httpserver.HttpHandler handler) {
         replaceContext("/main/chat/completions", exchange -> {
             mainCalls.incrementAndGet();

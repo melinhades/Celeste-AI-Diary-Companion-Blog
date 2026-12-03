@@ -33,9 +33,11 @@ public class ChatController {
     /** 文章生成：裸调 AI，不套 Madeline 人设、不开 JSON 模式、不写入聊天历史 */
     @PostMapping("generate-article")
     public Result generateArticle(@RequestBody ChatParam param) {
-        String reply = aiClient.chat(
+        // 长文预算：实测 600 字中文要 37-45s，用默认 30s 读超时会先超时再重试，
+        // 长文有概率直接失败。LONG 档放到 120s，只影响这一条「本来就慢」的链路。
+        String reply = aiClient.chatLong(
                 Arrays.asList(new AiMessage("user", param.getContent())),
-                false);
+                false, aiClient.getModel(), null, 0);
         if (reply == null) {
             return Result.fail(500, "AI 调用失败，请查看控制台日志");
         }

@@ -28,6 +28,13 @@ public interface DiaryService {
     /** Badeline 夜话：她读你写下的梦，用影子视角回应；message 为空时由她先开口评论这个梦 */
     Result dreamNightTalk(String dreamId, String message, List<ChatTurn> history);
 
+    /**
+     * 梦境夜话流式版：SSE 帧 emotion / delta / done / error。
+     * 与阻塞版共用提示词构建（buildDreamNightCtx），避免两套口径漂移。
+     */
+    void dreamNightTalkStream(String dreamId, String message, List<ChatTurn> history,
+                              jakarta.servlet.http.HttpServletResponse response);
+
     /** 日记伴侣：根据草稿片段获得 Madeline 的反馈 */
     Result companion(String draftSnippet);
 

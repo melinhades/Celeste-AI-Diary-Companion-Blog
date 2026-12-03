@@ -239,7 +239,7 @@ class PromptBudgetTest {
      *
      * <p>这是被实测抓出来的一个真 bug：摘要排在索引 1，而旧的实现从索引 0 之后开始丢，
      * 于是摘要成了全场第一个被丢的东西——而它是压缩过的精华，信息密度比任何一条原始历史都高。
-     * 基准里这一条让关键事实保留率从 89.6% 掉到 20.8%。
+     * 基准里这一条让关键事实保留率从 100% 掉到 20.8%。
      */
     @Test
     void summary_isKeptWhenDeclaredProtected() {
@@ -270,9 +270,18 @@ class PromptBudgetTest {
 
     // ================= 按价值丢：长期事实优先 =================
 
-    private static List<AiMessage> factBuriedAtTheOldestRound() {
+    /**
+     * 造一段"开场是寒暄、第二轮才交代长期事实"的对话。
+     *
+     * <p>为什么要把事实挪到第二轮：{@link PromptBudget} 现在有 U 型位置分，开场块本身
+     * 就受保护。如果事实放在开场，这条测试靠位置分也能过，就测不出"信号是否起作用"了。
+     * 事实放在第二轮（既不是开场也不是最新），只有信号能救它。
+     */
+    private static List<AiMessage> factBuriedInTheMiddle() {
         List<AiMessage> list = new ArrayList<>();
         list.add(msg("system", "你是玛德琳。"));
+        list.add(msg("user", "今天下班挺晚的"));
+        list.add(msg("assistant", "先歇会儿"));
         list.add(msg("user", "我老家在晋城，我怕冷，别给我推荐朝北的房子"));
         list.add(msg("assistant", "记下了"));
         for (int i = 0; i < 5; i++) {
@@ -284,15 +293,16 @@ class PromptBudgetTest {
     }
 
     /**
-     * 最旧的那一轮说了"我怕冷"，它必须比中间几轮闲聊活得久。
+     * 第二轮那句"我怕冷"必须比中间几轮闲聊活得久——它既不是开场也不是最新，
+     * 位置分帮不上忙，唯一能救它的是长期事实信号。
      *
-     * <p>这条是"按位置丢"和"按价值丢"的分界线。旧的实现会把它第一个删掉，
+     * <p>这条是"按位置丢"和"按价值丢"的分界线。只按位置丢会把它第一个删掉，
      * 然后模型在下一轮推荐一个朝北的房子——用户会觉得"她根本没在听我说话"。
      */
     @Test
-    void longTermFact_survivesEvenThoughItIsTheOldest() {
-        List<AiMessage> in = factBuriedAtTheOldestRound();
-        PromptBudget.Result r = PromptBudget.fit(in, 110, 1);
+    void longTermFact_survivesEvenThoughItIsNotTheNewest() {
+        List<AiMessage> in = factBuriedInTheMiddle();
+        PromptBudget.Result r = PromptBudget.fit(in, 150, 1);
 
         assertTrue(r.trimmed(), "前置条件：必须真的裁过，否则这条测试什么都没测");
         boolean factSurvived = false;
@@ -302,13 +312,50 @@ class PromptBudgetTest {
                 break;
             }
         }
-        assertTrue(factSurvived, "含长期事实的最旧一轮被当成闲聊丢了");
+        assertTrue(factSurvived, "含长期事实的那一轮被当成闲聊丢了");
+    }
+
+    /**
+     * 开场那一块（第一条用户消息 + 它的回复）不能用"最旧"这个身份参与淘汰。
+     *
+     * <p>位置分假设"越新越重要"，它在第一条用户消息上失效——开场恰恰是用户交代
+     * "我是谁、现在什么状况"的地方。这里用同一段输入、同一个预算跑两遍，
+     * 只切 {@code uShapedPosition} 一个开关，确认差别只来自位置策略本身。
+     */
+    @Test
+    void openingBlock_isTreatedAsNewest() {
+        List<AiMessage> in = new ArrayList<>();
+        in.add(msg("system", "你是玛德琳。"));
+        in.add(msg("user", "它叫豆豆，是只三花，去年冬天接回来的"));
+        in.add(msg("assistant", "记住了"));
+        for (int i = 0; i < 8; i++) {
+            in.add(msg("user", "第" + i + "轮闲聊内容占位置占位置占位置占位置"));
+            in.add(msg("assistant", "第" + i + "轮闲聊内容占位置占位置占位置占位置"));
+        }
+        in.add(msg("user", "当前消息"));
+        int budget = TokenEstimator.ofAll(in) - 80;
+
+        PromptBudget.Result linear = PromptBudget.fit(in, budget, 1, false);
+        PromptBudget.Result uShaped = PromptBudget.fit(in, budget, 1, true);
+
+        assertTrue(linear.trimmed() && uShaped.trimmed(), "前置条件：两版都必须真的裁过");
+        assertFalse(contains(linear, "豆豆"), "前置条件不成立：线性位置分本该把开场第一个丢掉");
+        assertTrue(contains(uShaped, "豆豆"), "U 型位置分下开场块没被保住");
+    }
+
+    private static boolean contains(PromptBudget.Result r, String needle) {
+        for (AiMessage m : r.messages()) {
+            if (m.getContent() != null && m.getContent().contains(needle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 留哪块不能打乱顺序：模型看到的对话必须还是时间正序 */
     @Test
     void keptBlocks_stayInChronologicalOrder() {
-        List<AiMessage> in = factBuriedAtTheOldestRound();
+        List<AiMessage> in = factBuriedInTheMiddle();
         PromptBudget.Result r = PromptBudget.fit(in, 110, 1);
 
         // 逐条检查：保留下来的消息在原始列表里的下标必须严格递增

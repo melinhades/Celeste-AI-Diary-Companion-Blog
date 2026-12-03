@@ -93,6 +93,8 @@ class ContextRetentionBenchTest {
         String sys = ContextRetentionBench.systemPrompt();
         ContextRetentionBench.Strategy s0 = new ContextRetentionBench.TailTruncate();
         ContextRetentionBench.Strategy s1 = new ContextRetentionBench.DropOldest(300);
+        ContextRetentionBench.Strategy s2Old =
+                new ContextRetentionBench.Layered(true, true, false, "S2 分层+信号+压缩（线性位置分）");
         ContextRetentionBench.Strategy s2 = new ContextRetentionBench.Layered();
 
         StringBuilder md = new StringBuilder();
@@ -103,14 +105,14 @@ class ContextRetentionBenchTest {
         md.append(String.format("- 对话段数：%d%n%n", ContextRetentionBench.cases().size()));
 
         md.append("## 一、分段明细（加权探针存活率）\n\n");
-        md.append("| case | 原始 token | S0 尾部硬截 | S1 当前实现 | S2 改进版 |\n");
-        md.append("|---|---|---|---|---|\n");
+        md.append("| case | 原始 token | S0 尾部硬截 | S1 当前实现 | S2 线性位置分 | S3 U 型位置分 |\n");
+        md.append("|---|---|---|---|---|---|\n");
 
         MapAcc acc = new MapAcc();
         for (ContextRetentionBench.CaseData c : ContextRetentionBench.cases()) {
             int raw = TokenEstimator.ofAll(c.turns);
             md.append(String.format("| %s | %d |", c.id, raw));
-            for (ContextRetentionBench.Strategy s : List.of(s0, s1, s2)) {
+            for (ContextRetentionBench.Strategy s : List.of(s0, s1, s2Old, s2)) {
                 ContextRetentionBench.Outcome o = s.trim(c, sys, BUDGET);
                 ContextRetentionBench.Metrics m = ContextRetentionBench.measure(c, o);
                 md.append(String.format(" %.0f%% (%.0f tok) |",
@@ -123,18 +125,19 @@ class ContextRetentionBenchTest {
         md.append("\n## 二、主对照\n\n");
         md.append("| 策略 | 加权存活率 | 关键事实(fact+pref)存活率 | 平均 token | 平均丢弃条数 |\n");
         md.append("|---|---|---|---|---|\n");
-        for (ContextRetentionBench.Strategy s : List.of(s0, s1, s2)) {
+        for (ContextRetentionBench.Strategy s : List.of(s0, s1, s2Old, s2)) {
             Avg a = acc.get(s.name());
             md.append(String.format("| %s | %.1f%% | %.1f%% | %.0f | %.1f |\n",
                     s.name(), a.weighted * 100, a.critical * 100, a.tokens, a.dropped));
         }
 
-        // 消融：三个组件各自贡献多少
+        // 消融：四个组件各自贡献多少
         List<ContextRetentionBench.Strategy> variants = List.of(
-                new ContextRetentionBench.Layered(false, false, "A 纯按预算裁"),
-                new ContextRetentionBench.Layered(false, true, "B 预算 + 丢弃前压缩"),
-                new ContextRetentionBench.Layered(true, false, "C 预算 + 长期事实信号"),
-                new ContextRetentionBench.Layered(true, true, "D 预算 + 信号 + 压缩"));
+                new ContextRetentionBench.Layered(false, false, true, "A 纯按预算裁 + U 型"),
+                new ContextRetentionBench.Layered(false, true, true, "B 预算 + 丢弃前压缩 + U 型"),
+                new ContextRetentionBench.Layered(true, false, true, "C 预算 + 长期事实信号 + U 型"),
+                new ContextRetentionBench.Layered(true, true, true, "D 预算 + 信号 + 压缩 + U 型（全量）"),
+                new ContextRetentionBench.Layered(true, true, false, "D- 全量但关掉 U 型位置分"));
 
         md.append("\n## 三、消融（同一预算，逐步加组件）\n\n");
         md.append("| 变体 | 加权存活率 | 关键事实存活率 | 平均 token |\n");
@@ -187,6 +190,103 @@ class ContextRetentionBenchTest {
 
         assertTrue(avgC2 > avgC1, "改进版的关键事实保留率必须高于当前实现");
         assertTrue(avgW2 > avgW1, "改进版的加权保留率必须高于当前实现");
+    }
+
+    /**
+     * U 型位置分必须在<b>每一段</b>上都不劣于线性位置分。
+     *
+     * <p>为什么按段断言而不是只看总分：总分提升可能是"一段暴涨掩盖另一段变差"。
+     * 裁剪代码是要上线的，不能在某类对话上悄悄退化，而平均值看不出来。
+     */
+    @Test
+    void uShapedPositionNeverWorseThanLinear() {
+        String sys = ContextRetentionBench.systemPrompt();
+        ContextRetentionBench.Strategy linear =
+                new ContextRetentionBench.Layered(true, true, false, "线性位置分");
+        ContextRetentionBench.Strategy uShaped = new ContextRetentionBench.Layered();
+        boolean strictlyBetter = false;
+        for (ContextRetentionBench.CaseData c : ContextRetentionBench.cases()) {
+            ContextRetentionBench.Metrics a = ContextRetentionBench.measure(c, linear.trim(c, sys, BUDGET));
+            ContextRetentionBench.Metrics b = ContextRetentionBench.measure(c, uShaped.trim(c, sys, BUDGET));
+            assertTrue(b.criticalSurvival >= a.criticalSurvival,
+                    c.id + " 关键事实保留率退化了：" + a.criticalSurvival + " -> " + b.criticalSurvival);
+            assertTrue(b.weightedSurvival >= a.weightedSurvival,
+                    c.id + " 加权保留率退化了：" + a.weightedSurvival + " -> " + b.weightedSurvival);
+            if (b.criticalSurvival > a.criticalSurvival) {
+                strictlyBetter = true;
+            }
+        }
+        assertTrue(strictlyBetter, "U 型位置分至少要在某一段上带来真实提升，否则这个改动没有依据");
+    }
+
+    /**
+     * 证明"关键事实不是被预算挤掉的"——这是"还能不能再提高"的量化前提。
+     *
+     * <p>如果含关键事实的消息总量本身就超预算，那再怎么调策略也不可能全保住，
+     * 该做的是砍 system prompt 或加预算。这里把这件事钉成断言：
+     * 只要把含探针的消息全留下，固定开销 + 它们仍然在预算内。
+     * 换句话说，<b>丢掉的都是策略判错，不是钱包不够</b>。
+     */
+    @Test
+    void criticalFactsAreAffordable() {
+        String sys = ContextRetentionBench.systemPrompt();
+        int fixed = TokenEstimator.of(sys) + TokenEstimator.of("（当前：她在写今天的日记）")
+                + TokenEstimator.of("system") * 3 + TokenEstimator.of(
+                "【上文已节选】更早的对话因为长度限制没有全部放进这次上下文。"
+                        + "你看不到那部分，不要假设自己记得；对方提到你没见过的事就直接问，不要编。");
+        for (ContextRetentionBench.CaseData c : ContextRetentionBench.cases()) {
+            List<AiMessage> must = new ArrayList<>();
+            for (ContextRetentionBench.Probe p : c.probes) {
+                for (AiMessage m : c.turns) {
+                    if (m.getContent() != null && m.getContent().contains(p.text) && !must.contains(m)) {
+                        must.add(m);
+                    }
+                }
+            }
+            int need = fixed + TokenEstimator.ofAll(must);
+            assertTrue(need <= BUDGET,
+                    c.id + " 连含关键事实的消息都装不下（" + need + " > " + BUDGET
+                            + "），此时提升空间只能来自砍 system prompt，不是改策略");
+        }
+    }
+
+    /**
+     * U 型位置分要在整条预算曲线上都不劣于线性，而不是"1700 这个点上刚好赢"。
+     *
+     * <p>为什么必须测这个：单点提升最容易被解释成"在这 8 段对话上调出了个好参数"。
+     * 把预算从"紧到只剩人设"扫到"松到全放得下"，每个点都不劣，才说明是机制本身对。
+     *
+     * <p>容差 1 个百分点：1550 那档 U 型加权低 0.1pt，属于"同分块谁先被丢"的顺序差异，
+     * 不是退化。硬卡相等会把这种无害抖动变成假警报。
+     */
+    @Test
+    void uShapedPositionIsRobustAcrossBudgets() {
+        String sys = ContextRetentionBench.systemPrompt();
+        ContextRetentionBench.Strategy linear =
+                new ContextRetentionBench.Layered(true, true, false, "线性位置分");
+        ContextRetentionBench.Strategy uShaped = new ContextRetentionBench.Layered();
+        List<ContextRetentionBench.CaseData> cases = ContextRetentionBench.cases();
+        int n = cases.size();
+        for (int budget : new int[]{1450, 1550, 1700, 1900, 2200, 2600}) {
+            double wl = 0;
+            double wu = 0;
+            double cl = 0;
+            double cu = 0;
+            for (ContextRetentionBench.CaseData c : cases) {
+                ContextRetentionBench.Metrics a =
+                        ContextRetentionBench.measure(c, linear.trim(c, sys, budget));
+                ContextRetentionBench.Metrics b =
+                        ContextRetentionBench.measure(c, uShaped.trim(c, sys, budget));
+                wl += a.weightedSurvival;
+                cl += a.criticalSurvival;
+                wu += b.weightedSurvival;
+                cu += b.criticalSurvival;
+            }
+            assertTrue(cu / n >= cl / n - 0.01,
+                    "预算 " + budget + " 下关键事实保留率退化了：" + cl / n + " -> " + cu / n);
+            assertTrue(wu / n >= wl / n - 0.01,
+                    "预算 " + budget + " 下加权保留率退化了：" + wl / n + " -> " + wu / n);
+        }
     }
 
     /** 裁剪结果不能破坏基本结构：首条是人设、末条是当前消息、token 不超预算 */

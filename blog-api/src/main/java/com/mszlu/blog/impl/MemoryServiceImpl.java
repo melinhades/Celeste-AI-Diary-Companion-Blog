@@ -378,6 +378,12 @@ public class MemoryServiceImpl implements MemoryService {
     public Result listOpen() {
         SysUser user = UserThreadLocal.get();
         LambdaQueryWrapper<Memory> wrapper = new LambdaQueryWrapper<>();
+        // 只查展示字段：embedding 是 1024 维向量的 JSON 文本，单条约 10KB，
+        // 而前端只用 content/createDate/id。查全列会让返回体积放大上百倍，
+        // 日记页每次加载都预热调用这个接口（4s 超时），是「铭记加载慢」的主因。
+        wrapper.select(Memory::getId, Memory::getUserId, Memory::getContent, Memory::getType,
+                Memory::getStatus, Memory::getImportance, Memory::getLastMentionedTime,
+                Memory::getCreateDate);
         wrapper.eq(Memory::getUserId, user.getId());
         wrapper.eq(Memory::getStatus, "open");
         wrapper.orderByDesc(Memory::getImportance);

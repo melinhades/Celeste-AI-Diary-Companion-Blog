@@ -72,6 +72,38 @@ class RoundtableEngineE2eTest {
             return chat(messages, jsonMode);
         }
 
+        /**
+         * 短预算档位（调度 / 共识 / 插话 / 评审 / 主持人兜底）走的是 chatQuick，
+         * 它不经过上面那个 5 参重载，必须单独委托，否则会打到真实 HTTP → null，
+         * 表现为「评审分数掉到兜底值」「会议跑不完就超时」。
+         */
+        @Override
+        public String chatQuick(List<AiMessage> messages, boolean jsonMode, String model, String userId) {
+            return chat(messages, jsonMode);
+        }
+
+        @Override
+        public String chatQuick(List<AiMessage> messages, boolean jsonMode, String model, String userId,
+                                int maxTokens) {
+            return chat(messages, jsonMode);
+        }
+
+        /**
+         * 发言已改走流式：引擎用 streamChat 边生成边推，桩必须重写这个方法，
+         * 否则会打到真实 HTTP（测试环境无 Key → 返回 null），表现为「会议刚开场就提前收尾」。
+         * 这里把同一条脚本按 8 字切成小段回调，模拟模型的逐 token 输出。
+         */
+        @Override
+        public String streamChat(List<AiMessage> messages,
+                                 java.util.function.Consumer<String> onDelta, String userId) {
+            String out = chat(messages, false);
+            if (out == null) return null;
+            for (int i = 0; i < out.length(); i += 8) {
+                onDelta.accept(out.substring(i, Math.min(i + 8, out.length())));
+            }
+            return out;
+        }
+
         @Override
         public String chat(List<AiMessage> messages, boolean jsonMode) {
             String sys = messages.isEmpty() ? "" : String.valueOf(messages.get(0).getContent());
@@ -460,9 +492,17 @@ class RoundtableEngineE2eTest {
             Set<ResponseBodyEmitter.DataWithMediaType> early =
                     (Set<ResponseBodyEmitter.DataWithMediaType>) f.get(observer);
             assertNotNull(early);
+            // 发言改流式后事件密度变高，会议结束后收尾帧可能仍在往这个集合里写，
+            // 直接遍历会撞 ConcurrentModificationException。先让队列静一下，再在
+            // ResponseBodyEmitter 自己的锁上做快照（它写 earlySendAttempts 时持的就是这把锁）。
+            Thread.sleep(200);
+            List<ResponseBodyEmitter.DataWithMediaType> parts;
+            synchronized (early) {
+                parts = new ArrayList<>(early);
+            }
             List<Ev> evs = new ArrayList<>();
             String pendingName = null;
-            for (ResponseBodyEmitter.DataWithMediaType part : early) {
+            for (ResponseBodyEmitter.DataWithMediaType part : parts) {
                 Object o = part.getData();
                 if (o instanceof String && ((String) o).startsWith("event:")) {
                     String raw = ((String) o).substring("event:".length());

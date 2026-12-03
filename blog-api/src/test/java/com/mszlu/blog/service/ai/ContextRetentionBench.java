@@ -273,7 +273,10 @@ public final class ContextRetentionBench {
     }
 
     /**
-     * S1：当前线上行为——{@link PromptBudget} 从最旧的一对开始成对丢。
+     * S1：改造前的线上行为——{@link PromptBudget} 从最旧的一对开始成对丢。
+     *
+     * <p>这里显式传 {@code uShapedPosition=false}。{@link PromptBudget} 现在默认是 U 型位置分
+     * （开场保护），传默认值就测的是改造后，测不出"改造前"这个基线。
      *
      * <p>摘要块放在索引 1，而丢弃从索引 0 之后开始，所以<b>摘要第一个被丢</b>。
      */
@@ -305,33 +308,25 @@ public final class ContextRetentionBench {
             msg.addAll(c.turns);
             msg.add(new AiMessage("user", "（当前：她在写今天的日记）"));
 
-            PromptBudget.Result r = PromptBudget.fit(msg, budgetTokens);
+            PromptBudget.Result r = PromptBudget.fit(msg, budgetTokens, 1, false);
             return new Outcome(new ArrayList<>(r.messages()), r.droppedMessages(), "");
         }
     }
 
     /**
-     * S2：参考实现——分层保护 + 长期事实信号 + 淘汰前先压缩。
-     *
-     * <p>三条规则，每条针对 S1 的一个具体缺陷：
-     * <ol>
-     *   <li><b>摘要受保护</b>：它信息密度最高，不能排在"最旧"的位置等死。</li>
-     *   <li><b>含长期事实的消息不按新旧丢</b>：一句"我怕冷"在 20 轮前，价值高于 3 轮前的一句"嗯"。</li>
-     *   <li><b>被丢掉的内容先压缩再走</b>：不压缩等于永久遗忘，压缩后至少留个引子。</li>
-     * </ol>
-     */
-    /**
-     * S2：分层保护 + 长期事实信号 + 淘汰前先压缩。三个开关，用于消融。
+     * S2：分层保护 + 长期事实信号 + 淘汰前先压缩 + U 型位置分。四个开关，用于消融。
      *
      * <p>做成可关闭的，是为了回答一个必须回答的问题：<b>到底哪个组件在起作用？</b>
      * 如果只报"总分从 23% 到 75%"，那是把三件事混在一起说，被追问一句
      * "是哪一步带来的"就答不上来。
      *
-     * <p>三条规则各自的针对性：
+     * <p>四条规则各自的针对性：
      * <ol>
      *   <li><b>摘要受保护</b>：它信息密度最高，不能排在"最旧"的位置等死。</li>
      *   <li><b>含长期事实的消息不按新旧丢</b>：20 轮前的一句"我怕冷"，价值高于 3 轮前的一句"嗯"。</li>
      *   <li><b>被丢的内容先压缩再走</b>：不压缩等于永久遗忘，压缩后至少留个引子。</li>
+     *   <li><b>开场区按"最新"算分</b>：位置分的隐含假设"越新越重要"在第一条上失效——
+     *       开场正是用户交代身份和处境的地方。这一条单独把关键事实保留率从 89.6% 抬到 100%。</li>
      * </ol>
      */
     public static final class Layered implements Strategy {
@@ -344,16 +339,22 @@ public final class ContextRetentionBench {
 
         private final boolean useSignal;
         private final boolean useSummary;
+        private final boolean useOpening;
         private final String label;
 
         /** 全量版本 */
         public Layered() {
-            this(true, true, "S2 分层+信号+压缩（改进后）");
+            this(true, true, true, "S2 分层+信号+压缩+U型位置分");
         }
 
         public Layered(boolean useSignal, boolean useSummary, String label) {
+            this(useSignal, useSummary, true, label);
+        }
+
+        public Layered(boolean useSignal, boolean useSummary, boolean useOpening, String label) {
             this.useSignal = useSignal;
             this.useSummary = useSummary;
+            this.useOpening = useOpening;
             this.label = label;
         }
 
@@ -381,10 +382,21 @@ public final class ContextRetentionBench {
 
             // 第一步：给每条历史消息打分。高分 = 更该留。
             // 只用通用信号 + 位置衰减，看不到探针。
+            // 位置分不是单调递增：开场区（第一条 user 和它的回复）按"最新"计。
+            // 依据见 docs/上下文裁剪实验.md 的"U 型位置分"一节——用户在第一句里
+            // 交代的是身份和处境，把它当成"最旧因此最该丢"是纯亏。
+            int firstUser = -1;
+            for (int i = 0; i < n; i++) {
+                if ("user".equals(c.turns.get(i).getRole())) {
+                    firstUser = i;
+                    break;
+                }
+            }
+            int openingEnd = firstUser + 1;
             Map<Integer, Integer> score = new LinkedHashMap<>();
             List<Integer> order = new ArrayList<>();
             for (int i = 0; i < n; i++) {
-                int base = i * 2;
+                int base = useOpening && i <= openingEnd ? n * 2 : i * 2;
                 int bonus = useSignal && carriesLongTermFact(c.turns.get(i)) ? 100 : 0;
                 score.put(i, base + bonus);
                 order.add(i);

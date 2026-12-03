@@ -81,6 +81,31 @@ public class DiaryServiceImpl implements DiaryService {
     /** 流式句子的强制切分阈值：没有句末标点时，最多攒这么多字就先检查下发 */
     private static final int MAX_SENTENCE_CHARS = 40;
 
+    /**
+     * 每日明信片缓存：key = userId#yyyy-MM-dd，一天只生成一次。
+     * <p>
+     * 这个接口每次都是「读昨天日记 → 拼提示词 → 调一次 LLM」，而日记页每次打开都会请求它
+     * （封面那张明信片要显示内容）。线上跨境一次 5~15 秒，等于每次进页面都白等一次生成；
+     * 前端虽有 localStorage 当天缓存，但换设备、清缓存、换账号都会重新触发。
+     * 缓存到当天结束（自然日切分，与「每日」语义一致），重启丢失只影响一次生成。
+     */
+    private final java.util.Map<String, CachedPostcard> postcardCache = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 明信片缓存条目：过期时刻取当天 24:00 的时间戳 */
+    private static final class CachedPostcard {
+        private final String userName;
+        private final String message;
+        private final boolean hasDiary;
+        private final long expireAt;
+
+        private CachedPostcard(String userName, String message, boolean hasDiary, long expireAt) {
+            this.userName = userName;
+            this.message = message;
+            this.hasDiary = hasDiary;
+            this.expireAt = expireAt;
+        }
+    }
+
     @Autowired
     private DiaryMapper diaryMapper;
 
@@ -222,7 +247,7 @@ public class DiaryServiceImpl implements DiaryService {
                 String snippet = content.substring(0, Math.min(1500, content.length()));
                 java.util.List<AiMessage> msgs = new java.util.ArrayList<>();
                 msgs.add(new AiMessage("user", PromptBuilder.emotionAnalyze(snippet)));
-                String reply = aiClient.chat(msgs, true, aiClient.getModel(), userId);
+                String reply = aiClient.chatQuick(msgs, true, aiClient.getModel(), userId);
                 java.util.Map<String, Object> data = parseEmotionReply(reply, snippet);
                 Diary upd = new Diary();
                 upd.setId(diaryId);
@@ -344,6 +369,17 @@ public class DiaryServiceImpl implements DiaryService {
         String userId = user.getId();
         String userName = user.getNickname() != null ? user.getNickname() : user.getAccount();
 
+        // 当天已经生成过就直接返回：这个接口每次都要读库 + 调一次 LLM，
+        // 而日记页每次打开都会请求它，线上不缓存等于每次进页面都白等一次生成
+        String cacheKey = userId + "#" + LocalDate.now();
+        CachedPostcard cached = postcardCache.get(cacheKey);
+        if (cached != null) {
+            if (System.currentTimeMillis() < cached.expireAt) {
+                return postcardResult(cached.userName, cached.message, cached.hasDiary);
+            }
+            postcardCache.remove(cacheKey);
+        }
+
         // 查找昨天的日记（自然日：昨天 00:00 ~ 今天 00:00，不再用 now-24h 滑动窗口）
         java.util.Calendar cal = java.util.Calendar.getInstance();
         cal.set(java.util.Calendar.HOUR_OF_DAY, 0);
@@ -372,19 +408,44 @@ public class DiaryServiceImpl implements DiaryService {
                 ? PromptBuilder.emotionNote(yesterdayDiary)
                 : recentEmotionNote(userId);
         String prompt = PromptBuilder.dailyPostcard(userName, diaryContent, emotionNote);
-        String reply = aiClient.chat(
+        // 明信片是日记页首屏最靠前的等待：它挡着开场动画。短响应，用 QUICK 预算，
+        // 主模型排队时 9s 就换备选，而不是让用户对着黑屏等 30s
+        String reply = aiClient.chatQuick(
                 new java.util.ArrayList<>(java.util.Arrays.asList(
-                        new AiMessage("user", prompt))));
+                        new AiMessage("user", prompt))), false, aiClient.getModel(), null);
 
-        if (reply == null) {
+        boolean aiOk = reply != null;
+        if (!aiOk) {
             reply = userName + "，新的一天开始了，记得对自己温柔一点。—— Madeline";
         }
 
+        // 真生成的文案按天缓存（到明天零点），与「每日」语义一致。
+        // 但兜底文案绝不能按天缓存：上游 429/超时缓存一整天，等于把一次失败放大成
+        // 「今天一整天都没 AI」，等上游恢复了用户也拿不到新文案。失败只锁 60 秒，够挡刷新风暴了。
+        long expireAt = aiOk
+                ? todayStart.getTime() + 86400_000L
+                : System.currentTimeMillis() + 60_000L;
+        cachePostcard(cacheKey, new CachedPostcard(userName, reply, yesterdayDiary != null, expireAt));
+
+        return postcardResult(userName, reply, yesterdayDiary != null);
+    }
+
+    /** 明信片响应体：合并到一处，避免命中缓存与实时生成两条路径的字段漂移 */
+    private Result postcardResult(String userName, String message, boolean hasDiary) {
         java.util.Map<String, Object> data = new java.util.HashMap<>();
         data.put("userName", userName);
-        data.put("message", reply);
-        data.put("hasDiary", yesterdayDiary != null);
+        data.put("message", message);
+        data.put("hasDiary", hasDiary);
         return Result.success(data);
+    }
+
+    /** 写缓存：顺手清掉过期条目，防止长期运行后 map 只增不减 */
+    private void cachePostcard(String key, CachedPostcard value) {
+        if (postcardCache.size() > 2000) {
+            long now = System.currentTimeMillis();
+            postcardCache.entrySet().removeIf(e -> e.getValue().expireAt <= now);
+        }
+        postcardCache.put(key, value);
     }
 
     @Override
@@ -421,9 +482,9 @@ public class DiaryServiceImpl implements DiaryService {
         String prompt = PromptBuilder.heartTitle(color, emotion);
         String reply = null;
         try {
-            reply = aiClient.chat(
+            reply = aiClient.chatQuick(
                     new java.util.ArrayList<>(java.util.Arrays.asList(
-                            new AiMessage("user", prompt))));
+                            new AiMessage("user", prompt))), false, aiClient.getModel(), userId);
         } catch (Exception e) {
             log.warn("心之水晶 AI 命名失败 userId={} date={}", userId, day, e);
         }
@@ -548,8 +609,8 @@ public class DiaryServiceImpl implements DiaryService {
         String snippet = context.isEmpty() ? "" : context.substring(0, Math.min(300, context.length()));
         String prompt = PromptBuilder.bubblePrompt(emotionNote, snippet);
 
-        String reply = aiClient.chat(new java.util.ArrayList<>(java.util.Arrays.asList(
-                new AiMessage("user", prompt))));
+        String reply = aiClient.chatQuick(new java.util.ArrayList<>(java.util.Arrays.asList(
+                new AiMessage("user", prompt))), false, aiClient.getModel(), userId);
         if (reply == null || reply.trim().isEmpty()) {
             return Result.success(null);
         }
@@ -588,7 +649,7 @@ public class DiaryServiceImpl implements DiaryService {
             messages.add(new AiMessage("system", "【补充规则】\n" + liveVersion.getPatch()));
         }
 
-        String reply = aiClient.chat(messages, true);
+        String reply = aiClient.chatQuick(messages, true, aiClient.getModel(), userId);
         if (reply == null) {
             return Result.fail(500, "Madeline 这会儿不想说话（AI 调用失败），稍后再试");
         }
@@ -680,6 +741,7 @@ public class DiaryServiceImpl implements DiaryService {
         boolean traceOwner = aiTraceRecorder.begin("diary_companion", userId, draftSnippet);
         boolean traceOk = false;
         try {
+            sseWarmup(response);
             doCompanionReply(param, response, userId, draftSnippet, sessionId);
             traceOk = true;
         } finally {
@@ -749,6 +811,15 @@ public class DiaryServiceImpl implements DiaryService {
         // 这一轮的帧从这里开始记。同 session 的上一轮记录会被覆盖，
         // 客户端若拿着上一轮的 afterSeq 回来，turnId 校验会让它被判为不可续读
         SseReplayBuffer.Turn replayTurn = sseReplayBuffer.begin(userId, replySessionId, turnId);
+
+        // 断流续读的握手帧：sessionId/turnId 原先只在 done 里回传，
+        // 而断流恰恰发生在 done 之前——客户端那时根本不知道该拿什么去续读。
+        // 这里在首帧就给出，且它本身也进缓冲（seq 1），续读时能一起补回来。
+        try {
+            sseEvent(response, replayTurn, "meta",
+                    "{\"sessionId\":\"" + replySessionId + "\",\"turnId\":" + turnId + "}");
+        } catch (java.io.IOException ignored) {
+        }
 
         // P3.4 续接功能：从上一轮中断点恢复
         String resumeContext = null;
@@ -1263,6 +1334,11 @@ public class DiaryServiceImpl implements DiaryService {
      */
     void sseWarmup(jakarta.servlet.http.HttpServletResponse response) {
         try {
+            // 头在这里一并设掉：调用点有的先设了头、有的没设（日记伴侣就是没设的那个），
+            // setHeader 重复覆盖是幂等的，统一放这里最不容易漏。
+            response.setContentType("text/event-stream;charset=UTF-8");
+            response.setHeader("Cache-Control", "no-cache");
+            response.setHeader("X-Accel-Buffering", "no");
             java.io.PrintWriter w = response.getWriter();
             w.write(": warming\n\n");
             w.flush();
@@ -1277,6 +1353,17 @@ public class DiaryServiceImpl implements DiaryService {
         writeSseFrame(response, event, data, 0);
     }
 
+    /**
+     * SSE 早启：把响应头和第一个注释帧立刻推出去并 flush。
+     *
+     * <p>为什么值得单独写一个方法：日记伴侣在生成之前还要跑「情绪 + 意图 + RAG」三路并行
+     * （实测 300~900ms），这期间如果连响应头都没发，浏览器就停在
+     * 「请求已发出、等待响应」，用户体感是「发完消息，她没反应」。
+     *
+     * <p>注释帧以 {@code :} 开头，SSE 规范要求客户端忽略，前端解析器也只在有
+     * {@code data:} 行时才派发事件，所以它不改变协议、不产生任何假事件；
+     * 但它会强制把连接与缓冲区打通，并让前端的 stall 计时器复位。
+     */
     /**
      * 带续读记录的事件帧。
      *
@@ -1373,8 +1460,8 @@ public class DiaryServiceImpl implements DiaryService {
         if (content.isEmpty()) return Result.fail(400, "内容为空");
         String snippet = content.substring(0, Math.min(600, content.length()));
         String prompt = PromptBuilder.diarySummary(personaService.getActive(user.getId()), snippet);
-        String reply = aiClient.chat(new java.util.ArrayList<>(java.util.Arrays.asList(
-                new AiMessage("user", prompt))));
+        String reply = aiClient.chatQuick(new java.util.ArrayList<>(java.util.Arrays.asList(
+                new AiMessage("user", prompt))), false, aiClient.getModel(), user.getId());
         if (reply == null || reply.isEmpty()) {
             reply = "写完啦。今天这一页，我会替你记着的。";
         }
@@ -1406,8 +1493,8 @@ public class DiaryServiceImpl implements DiaryService {
                     + "不要说教，不要罗列，像写在明信片背面的几行字。\n"
                     + "直接输出文字，不要 JSON，不要引号。";
         }
-        String reply = aiClient.chat(new java.util.ArrayList<>(java.util.Arrays.asList(
-                new AiMessage("user", prompt))));
+        String reply = aiClient.chatQuick(new java.util.ArrayList<>(java.util.Arrays.asList(
+                new AiMessage("user", prompt))), false, aiClient.getModel(), null);
         if (reply == null || reply.isEmpty()) {
             reply = "这段日子回头看，每一页都写得认真。山记得你的每一步。";
         }
@@ -1426,8 +1513,8 @@ public class DiaryServiceImpl implements DiaryService {
         String content = param.getContent() == null ? "" : param.getContent();
         if (content.isEmpty()) return Result.fail(400, "内容为空");
         String snippet = content.substring(0, Math.min(1500, content.length()));
-        String reply = aiClient.chat(new java.util.ArrayList<>(java.util.Arrays.asList(
-                new AiMessage("user", PromptBuilder.emotionAnalyze(snippet)))));
+        String reply = aiClient.chatQuick(new java.util.ArrayList<>(java.util.Arrays.asList(
+                new AiMessage("user", PromptBuilder.emotionAnalyze(snippet)))), false, aiClient.getModel(), null);
         return Result.success(parseEmotionReply(reply, snippet));
     }
 
@@ -1501,8 +1588,8 @@ public class DiaryServiceImpl implements DiaryService {
         try {
             List<String> historyLines = history == null ? new ArrayList<>() : history;
             String prompt = PromptBuilder.oshiroChat(historyLines);
-            String reply = aiClient.chat(new ArrayList<>(java.util.Arrays.asList(
-                    new AiMessage("user", prompt))));
+            String reply = aiClient.chatQuick(new ArrayList<>(java.util.Arrays.asList(
+                    new AiMessage("user", prompt))), false, aiClient.getModel(), null);
             if (reply == null || reply.isBlank()) {
                 reply = "（Oshiro 正在擦茶壶，耳朵有点红，没听清。你可以再说一遍吗？）";
             }
@@ -1944,54 +2031,11 @@ public class DiaryServiceImpl implements DiaryService {
         SysUser user = UserThreadLocal.get();
         if (user == null) return Result.fail(403, "未登录");
         String userId = user.getId();
-        String userName = user.getNickname() != null && !user.getNickname().isBlank()
-                ? user.getNickname() : user.getAccount();
-
-        Diary dream = null;
-        if (dreamId != null && !dreamId.isBlank()) {
-            dream = diaryMapper.selectById(dreamId);
-            // 只能读自己的梦
-            if (dream != null && !userId.equals(dream.getUserId())) dream = null;
-        }
-        if (dream == null) {
-            dream = diaryMapper.selectOne(
-                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Diary>()
-                            .eq(Diary::getUserId, userId)
-                            .eq(Diary::getType, "dream")
-                            .orderByDesc(Diary::getCreateDate)
-                            .last("limit 1"));
-        }
-        if (dream == null || dream.getContent() == null || dream.getContent().isBlank()) {
-            return Result.fail(404, "还没有写下的梦。先把梦记下来，她才读得到。");
-        }
-        String dreamText = dream.getContent();
-        if (dreamText.length() > 1800) dreamText = dreamText.substring(0, 1800);
-
-        List<AiMessage> historyMessages = new ArrayList<>();
-        if (history != null) {
-            for (ChatTurn turn : history) {
-                if (turn == null) continue;
-                String c = turn.getContent();
-                if (c == null || c.trim().isEmpty()) continue;
-                historyMessages.add(new AiMessage("assistant".equals(turn.getRole()) ? "assistant" : "user", c));
-            }
-        }
-        if (historyMessages.size() > 10) {
-            historyMessages = new ArrayList<>(historyMessages.subList(historyMessages.size() - 10, historyMessages.size()));
-        }
-
-        List<AiMessage> messages = new ArrayList<>();
-        messages.add(new AiMessage("system",
-                PromptBuilder.badelineSystem(PromptBuilder.badelineDreamBackground(userName, dreamText))));
-        messages.addAll(historyMessages);
-        String say = message == null ? "" : message.trim();
-        if (say.isEmpty()) {
-            if (!historyMessages.isEmpty()) return Result.fail(400, "消息不能为空");
-            // 开场：由 Badeline 先评论这个梦（提示词背景块里已交代开场规则）
-            messages.add(new AiMessage("user", "（她刚把梦写完，抬头看见了你。）"));
-        } else {
-            messages.add(new AiMessage("user", say));
-        }
+        DreamNightCtx ctx = buildDreamNightCtx(user, dreamId, message, history);
+        if (ctx.errCode != 0) return Result.fail(ctx.errCode, ctx.errMsg);
+        Diary dream = ctx.dream;
+        List<AiMessage> messages = ctx.messages;
+        String say = ctx.say;
 
         String reply = aiClient.chat(messages);
         String rawReply = reply;
@@ -2017,7 +2061,7 @@ public class DiaryServiceImpl implements DiaryService {
             String filterReason = emptyFallback ? "empty_fallback"
                     : (blankReplyFallback ? "blank_fallback"
                     : (!emotion.isEmpty() ? "emotion_marker_stripped" : "ok"));
-            writeRawModelLog(userId, "night:" + dream.getId(), Math.max(1, historyMessages.size() / 2 + 1),
+            writeRawModelLog(userId, "night:" + dream.getId(), Math.max(1, ctx.historyCount / 2 + 1),
                     "dream_night",
                     "source=night_talk;promptHash="
                             + Integer.toHexString(messages.get(0).getContent().hashCode()),
@@ -2033,6 +2077,257 @@ public class DiaryServiceImpl implements DiaryService {
         data.put("emotion", emotion);
         data.put("dreamId", dream.getId());
         return Result.success(data);
+    }
+
+    /** 梦境夜话的提示词上下文：阻塞版与流式版共用，避免两套构建逻辑漂移 */
+    private static final class DreamNightCtx {
+        private Diary dream;
+        private List<AiMessage> messages;
+        private String say;
+        private int historyCount;
+        private int errCode;
+        private String errMsg;
+    }
+
+    /**
+     * 构建梦境夜话的 messages。errCode != 0 表示前置条件不满足，errMsg 与阻塞版返回文案一致，可直接下发。
+     */
+    private DreamNightCtx buildDreamNightCtx(SysUser user, String dreamId, String message,
+                                             List<ChatTurn> history) {
+        DreamNightCtx ctx = new DreamNightCtx();
+        String userId = user.getId();
+        String userName = user.getNickname() != null && !user.getNickname().isBlank()
+                ? user.getNickname() : user.getAccount();
+
+        Diary dream = null;
+        if (dreamId != null && !dreamId.isBlank()) {
+            dream = diaryMapper.selectById(dreamId);
+            // 只能读自己的梦
+            if (dream != null && !userId.equals(dream.getUserId())) dream = null;
+        }
+        if (dream == null) {
+            dream = diaryMapper.selectOne(
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Diary>()
+                            .eq(Diary::getUserId, userId)
+                            .eq(Diary::getType, "dream")
+                            .orderByDesc(Diary::getCreateDate)
+                            .last("limit 1"));
+        }
+        if (dream == null || dream.getContent() == null || dream.getContent().isBlank()) {
+            ctx.errCode = 404;
+            ctx.errMsg = "还没有写下的梦。先把梦记下来，她才读得到。";
+            return ctx;
+        }
+        String dreamText = dream.getContent();
+        if (dreamText.length() > 1800) dreamText = dreamText.substring(0, 1800);
+
+        List<AiMessage> historyMessages = new ArrayList<>();
+        if (history != null) {
+            for (ChatTurn turn : history) {
+                if (turn == null) continue;
+                String c = turn.getContent();
+                if (c == null || c.trim().isEmpty()) continue;
+                historyMessages.add(new AiMessage("assistant".equals(turn.getRole()) ? "assistant" : "user", c));
+            }
+        }
+        if (historyMessages.size() > 10) {
+            historyMessages = new ArrayList<>(historyMessages.subList(historyMessages.size() - 10, historyMessages.size()));
+        }
+
+        List<AiMessage> messages = new ArrayList<>();
+        messages.add(new AiMessage("system",
+                PromptBuilder.badelineSystem(PromptBuilder.badelineDreamBackground(userName, dreamText))));
+        messages.addAll(historyMessages);
+        String say = message == null ? "" : message.trim();
+        if (say.isEmpty()) {
+            if (!historyMessages.isEmpty()) {
+                ctx.errCode = 400;
+                ctx.errMsg = "消息不能为空";
+                return ctx;
+            }
+            // 开场：由 Badeline 先评论这个梦（提示词背景块里已交代开场规则）
+            messages.add(new AiMessage("user", "（她刚把梦写完，抬头看见了你。）"));
+        } else {
+            messages.add(new AiMessage("user", say));
+        }
+
+        ctx.dream = dream;
+        ctx.messages = messages;
+        ctx.say = say;
+        ctx.historyCount = historyMessages.size();
+        return ctx;
+    }
+
+    /**
+     * 带 [emotion:xxx] 头部缓冲的 SSE 文本转发器。
+     * <p>
+     * 模型第一行是情绪标记，标记闭合前不能向外发任何字节——否则 "[emotion:sa" 这种残片
+     * 会当作正文闪出来。流正常结束时标记仍未闭合，则整段丢弃。
+     */
+    private final class EmotionHeadSse {
+
+        private final jakarta.servlet.http.HttpServletResponse response;
+        private final StringBuilder full = new StringBuilder();      // 模型原始输出（落日志用）
+        private final StringBuilder raw = new StringBuilder();       // 尚未处理的流片段
+        private final StringBuilder emitted = new StringBuilder();   // 已放行的正文
+        private boolean headDone;
+        private boolean emotionSent;
+        private String emotion = "";
+
+        private EmotionHeadSse(jakarta.servlet.http.HttpServletResponse response) {
+            this.response = response;
+        }
+
+        private void accept(String delta) throws java.io.IOException {
+            if (delta == null || delta.isEmpty()) return;
+            full.append(delta);
+            raw.append(delta);
+            if (!headDone) {
+                String s = raw.toString();
+                int i = 0;
+                while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++;
+                if (i >= s.length()) { raw.setLength(0); return; }
+                if (i > 0) { raw.delete(0, i); s = raw.toString(); }
+                if (s.charAt(0) == '[') {
+                    int close = s.indexOf(']');
+                    if (close < 0) {
+                        // 闭合符还没吐出来：继续压住；超过 32 字仍无闭合则按普通正文处理
+                        if (s.length() < 32) return;
+                    } else {
+                        java.util.regex.Matcher em = BADELINE_EMOTION_PREFIX.matcher(s);
+                        if (em.lookingAt()) {
+                            emotion = em.group(1).toLowerCase();
+                            raw.setLength(0);
+                            raw.append(s.substring(em.end()));
+                        }
+                    }
+                }
+                headDone = true;
+            }
+            if (!emotionSent) {
+                if (!emotion.isEmpty()) sseEvent(response, "emotion", emotion);
+                emotionSent = true;
+            }
+            if (raw.length() > 0) {
+                String out = raw.toString();
+                raw.setLength(0);
+                if (emitted.length() == 0) out = out.stripLeading();
+                if (!out.isEmpty()) {
+                    sseEvent(response, "delta", out);
+                    emitted.append(out);
+                }
+            }
+        }
+
+        /** 收尾：把缓冲区剩余正文吐出去；中途截断的情绪标记直接丢弃 */
+        private void finish() throws java.io.IOException {
+            if (!headDone && raw.length() > 0 && raw.charAt(0) == '[' && raw.indexOf("]") < 0) {
+                raw.setLength(0);
+                return;
+            }
+            if (raw.length() == 0) return;
+            String tail = raw.toString();
+            raw.setLength(0);
+            if (!emotionSent) {
+                if (!emotion.isEmpty()) sseEvent(response, "emotion", emotion);
+                emotionSent = true;
+            }
+            if (emitted.length() == 0) tail = tail.stripLeading();
+            if (!tail.isEmpty()) {
+                sseEvent(response, "delta", tail);
+                emitted.append(tail);
+            }
+        }
+    }
+
+    /**
+     * 梦境夜话流式版：边生成边推，首字延迟从「整段生成完」降到「第一个 token」。
+     * 与阻塞版共用 {@link #buildDreamNightCtx}，提示词与降级文案完全一致。
+     */
+    @Override
+    public void dreamNightTalkStream(String dreamId, String message, List<ChatTurn> history,
+                                     jakarta.servlet.http.HttpServletResponse response) {
+        sseWarmup(response);
+
+        SysUser user = UserThreadLocal.get();
+        if (user == null) { sseError(response, "未登录"); return; }
+
+        DreamNightCtx ctx;
+        try {
+            ctx = buildDreamNightCtx(user, dreamId, message, history);
+        } catch (Exception e) {
+            log.warn("梦境夜话流式准备失败 userId={}", user.getId(), e);
+            sseError(response, "准备对话失败");
+            return;
+        }
+        if (ctx.errCode != 0) { sseError(response, ctx.errMsg); return; }
+
+        String userId = user.getId();
+        EmotionHeadSse sse = new EmotionHeadSse(response);
+        boolean[] aborted = {false};
+        boolean[] failed = {false};
+        String[] streamRet = {null};
+
+        try {
+            streamRet[0] = aiClient.streamChat(ctx.messages, delta -> {
+                try {
+                    sse.accept(delta);
+                } catch (java.io.IOException io) {
+                    aborted[0] = true;
+                    throw new RuntimeException("client disconnected", io);
+                }
+            });
+        } catch (Exception e) {
+            if (aborted[0]) {
+                log.info("梦境夜话流式输出中断（客户端断开） userId={}", userId);
+            } else {
+                failed[0] = true;
+                log.warn("梦境夜话流式反馈中断 userId={}", userId, e);
+            }
+        }
+
+        if (aborted[0]) return;
+        // streamChat 返回 null 表示上游中途失败：即使已有部分文本，也以 error 收口
+        if (streamRet[0] == null) failed[0] = true;
+
+        try {
+            sse.finish();
+        } catch (java.io.IOException io) {
+            log.info("梦境夜话 SSE 收尾写入中断 userId={}", userId);
+            return;
+        }
+
+        String filterReason;
+        if (failed[0]) filterReason = "stream_error";
+        else if (sse.full.length() == 0) filterReason = "empty_fallback";
+        else if (sse.emitted.length() == 0) filterReason = "blank_fallback";
+        else if (!sse.emotion.isEmpty()) filterReason = "emotion_marker_stripped";
+        else filterReason = "ok";
+        try {
+            writeRawModelLog(userId, "night:" + ctx.dream.getId(), Math.max(1, ctx.historyCount / 2 + 1),
+                    "dream_night",
+                    "source=night_talk_stream;promptHash="
+                            + Integer.toHexString(ctx.messages.get(0).getContent().hashCode()),
+                    ctx.say.isEmpty() ? "（开场）" : ctx.say,
+                    joinSystemMessages(ctx.messages),
+                    sse.full.toString(), sse.emitted.toString(), filterReason);
+        } catch (Exception e) {
+            log.warn("dreamNightTalkStream 日志写入失败: {}", e.getMessage());
+        }
+
+        if (failed[0] || sse.full.length() == 0) {
+            sseError(response, "生成失败");
+            return;
+        }
+
+        java.util.Map<String, Object> done = new java.util.HashMap<>();
+        done.put("emotion", sse.emotion);
+        done.put("dreamId", ctx.dream.getId());
+        try {
+            sseEvent(response, "done", JSON.toJSONString(done));
+        } catch (java.io.IOException io) {
+            log.info("梦境夜话 SSE done 写入中断 userId={}", userId);
+        }
     }
 
     /**
@@ -2141,8 +2436,8 @@ public class DiaryServiceImpl implements DiaryService {
         String content = list.get(0).getContent();
         if (content != null && content.length() > 1500) content = content.substring(0, 1500);
         String prompt = "从下面这段日记里提取一个最核心的关键词（2-4个汉字），只返回关键词本身，不要其他内容：\n\n" + content;
-        String reply = aiClient.chat(new java.util.ArrayList<>(java.util.Arrays.asList(
-                new AiMessage("user", prompt))));
+        String reply = aiClient.chatQuick(new java.util.ArrayList<>(java.util.Arrays.asList(
+                new AiMessage("user", prompt))), false, aiClient.getModel(), null);
         java.util.Map<String, Object> data = new java.util.HashMap<>();
         data.put("keyword", reply != null ? reply.trim().replaceAll("[\\s\\n]+", "") : null);
         return Result.success(data);

@@ -144,7 +144,7 @@ public class DiaryChatMemory {
      *
      * <p>摘要作为<b>受保护前缀</b>参与预算分配。这一点很关键：摘要排在历史前面，
      * 如果按"从最旧开始丢"，它是全场第一个被丢的——而它恰恰是信息密度最高的一段。
-     * 基准里这个 bug 让关键事实保留率从 89.6% 掉到 20.8%。
+     * 基准里这个 bug 让关键事实保留率从 100% 掉到 20.8%。
      */
     public List<AiMessage> buildMessages(SessionBuffer buf, AiMessage systemPrompt, AiMessage currentUserMessage) {
         List<AiMessage> messages = new ArrayList<>();

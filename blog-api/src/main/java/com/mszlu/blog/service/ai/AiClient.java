@@ -28,7 +28,9 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -128,6 +130,14 @@ public class AiClient {
     @Value("${ai.embedding-model:BAAI/bge-m3}")
     private String embeddingModel;
 
+    /** 查询向量缓存容量（条）。<=0 关闭缓存 */
+    @Value("${ai.embed.cache-size:256}")
+    private int embedCacheSize;
+
+    /** 查询向量缓存存活时间（毫秒）。默认 10 分钟 */
+    @Value("${ai.embed.cache-ttl-ms:600000}")
+    private long embedCacheTtlMs;
+
     /** 连接超时（毫秒） */
     @Value("${ai.connect-timeout:10000}")
     private int connectTimeout;
@@ -135,6 +145,20 @@ public class AiClient {
     /** 读超时（毫秒）：AI 生成慢，但超过 30s 视为异常，避免拖垮线程池 */
     @Value("${ai.read-timeout:30000}")
     private int readTimeout;
+
+    /**
+     * 短响应调用的单次预算（毫秒）。见 {@link #chatQuick}。
+     * 0 或负数表示关闭分档（退回 readTimeout）。
+     */
+    @Value("${ai.chat.quick-budget-ms:9000}")
+    private int quickBudgetMs;
+
+    /**
+     * 长文生成的单次预算（毫秒）。见 {@link #chatLong}。
+     * 实测 600 字中文在 Qwen3-8B 上 37-45s，30s 会误杀。
+     */
+    @Value("${ai.chat.long-budget-ms:120000}")
+    private int longBudgetMs;
 
     /** 失败重试次数（不含首次调用），仅对网络异常/超时/5xx 重试，4xx 不重试 */
     @Value("${ai.max-retries:1}")
@@ -149,6 +173,12 @@ public class AiClient {
     private long circuitOpenDurationMs;
 
     private RestTemplate restTemplate;
+
+    /** 短响应预算专用：读超时 = ai.chat.quick-budget-ms */
+    private RestTemplate restTemplateQuick;
+
+    /** 长文预算专用：读超时 = ai.chat.long-budget-ms */
+    private RestTemplate restTemplateLong;
 
     /** 全局两次 AI 请求的最小间隔（毫秒），防止触发上游限流（429） */
     @Value("${ai.min-interval-ms:800}")
@@ -584,6 +614,18 @@ public class AiClient {
         factory.setReadTimeout(Duration.ofMillis(readTimeout));
         this.restTemplate = new RestTemplate(factory);
 
+        // 短响应预算（chatQuick）：聊天回复、圆桌开场/插话/评分、情绪意图抽取这类调用，
+        // 正常 1-3s 就该回。给 30s 等于替上游排队买单——上游排队时 request 会一直挂到读超时，
+        // 用户看到的就是「发了消息，半天没动静」，然后才降级。9s 足够覆盖慢但可用的上游。
+        JdkClientHttpRequestFactory quickFactory = new JdkClientHttpRequestFactory(httpClient());
+        quickFactory.setReadTimeout(Duration.ofMillis(quickBudgetMs));
+        this.restTemplateQuick = new RestTemplate(quickFactory);
+
+        // 长文预算（chatLong）：文章生成实测 37-45s，用默认 30s 会先超时再重试，长文直接失败
+        JdkClientHttpRequestFactory longFactory = new JdkClientHttpRequestFactory(httpClient());
+        longFactory.setReadTimeout(Duration.ofMillis(longBudgetMs));
+        this.restTemplateLong = new RestTemplate(longFactory);
+
         // 启动时校验系统密钥：缺省值/空值/粘贴带空白都会导致上游 401，这里提前暴露并跳过上游请求
         String key = apiKey == null ? "" : apiKey.trim();
         this.apiKey = key;
@@ -676,6 +718,42 @@ public class AiClient {
     }
 
     /**
+     * 短响应调用的预算档位。
+     *
+     * <p>为什么需要分档：`ai.read-timeout` 一个数字同时服务了「回一句话」和「写一千字」，
+     * 结果必然一边太松一边太紧。上游排队时短调用会陪着干等 30s 才降级；
+     * 而 600 字文章实测 45s，30s 又把它误杀。
+     * 预算应该跟着**调用意图**走，不跟着全局配置走。
+     */
+    public enum Budget {
+        /** 默认：沿用 ai.read-timeout */
+        DEFAULT,
+        /** 短响应：聊天回复、圆桌开场/插话/评分、情绪意图抽取。预算 ai.chat.quick-budget-ms（默认 9s） */
+        QUICK,
+        /** 长文：文章生成、长摘要。预算 ai.chat.long-budget-ms（默认 120s） */
+        LONG
+    }
+
+    /**
+     * 短响应调用：单次尝试超过 quick-budget 就当作「这家不给算」，直接进降级链。
+     *
+     * <p>典型收益：主模型排队时，写日记/写作页的聊天回复从「30s + 重试」变成
+     * 「9s 后换到 1.3s 就能回的备选」，端到端从 ~60s 压到 ~10s。
+     */
+    public String chatQuick(List<AiMessage> messages, boolean jsonMode, String model, String userId) {
+        return chatDetailed(messages, null, jsonMode, model, userId, 0, Budget.QUICK).content;
+    }
+
+    public String chatQuick(List<AiMessage> messages, boolean jsonMode, String model, String userId, int maxTokens) {
+        return chatDetailed(messages, null, jsonMode, model, userId, maxTokens, Budget.QUICK).content;
+    }
+
+    /** 长文调用：预算放宽到 ai.chat.long-budget-ms，避免长文被默认读超时误杀 */
+    public String chatLong(List<AiMessage> messages, boolean jsonMode, String model, String userId, int maxTokens) {
+        return chatDetailed(messages, null, jsonMode, model, userId, maxTokens, Budget.LONG).content;
+    }
+
+    /**
      * 一次带降级信息的对话。
      *
      * <p>为什么要多一个返回值：主模型被限流时 AiClient 会自动换下游模型，但换完之后
@@ -687,13 +765,18 @@ public class AiClient {
      */
     public AiReply chatDetailed(List<AiMessage> messages, List<AiMessage> degradeMessages, boolean jsonMode,
                                 String model, String userId, int maxTokens) {
+        return chatDetailed(messages, degradeMessages, jsonMode, model, userId, maxTokens, Budget.DEFAULT);
+    }
+
+    public AiReply chatDetailed(List<AiMessage> messages, List<AiMessage> degradeMessages, boolean jsonMode,
+                                String model, String userId, int maxTokens, Budget budget) {
         long startedAt = System.currentTimeMillis();
         AiReply reply = null;
         Throwable error = null;
         // usage 由 executeChat 解析上游响应后回填；拿不到就是 null（未知 ≠ 零消耗）
         PromptEvalRecorder.Usage usage = new PromptEvalRecorder.Usage();
         try {
-            reply = executeChat(messages, degradeMessages, jsonMode, model, userId, maxTokens, usage);
+            reply = executeChat(messages, degradeMessages, jsonMode, model, userId, maxTokens, usage, budget);
             return reply;
         } catch (RuntimeException e) {
             error = e;
@@ -714,8 +797,8 @@ public class AiClient {
 
     private AiReply executeChat(List<AiMessage> messages, List<AiMessage> degradeMessages, boolean jsonMode,
                                 String model, String userId, int maxTokens,
-                                PromptEvalRecorder.Usage usage) {
-        ChatRound first = runChatRound(messages, jsonMode, model, userId, maxTokens, usage, false, false);
+                                PromptEvalRecorder.Usage usage, Budget budget) {
+        ChatRound first = runChatRound(messages, jsonMode, model, userId, maxTokens, usage, false, false, budget);
         if (first.ok) {
             return AiReply.of(first.content, model);
         }
@@ -727,12 +810,26 @@ public class AiClient {
         // 按链依次试：免费模型挤爆是常态，一个备胎不够
         for (String candidate : fallbackChainFor(model, userId)) {
             log.warn("主模型不可用（{}），降级尝试: {} -> {}", first.reason, model, candidate);
-            ChatRound next = runChatRound(degradeMsgs, jsonMode, candidate, userId, maxTokens, usage, true, true);
+            ChatRound next = runChatRound(degradeMsgs, jsonMode, candidate, userId, maxTokens, usage, true, true, budget);
             if (next.ok) {
                 return AiReply.degraded(next.content, candidate, first.reason);
             }
         }
         return AiReply.failed();
+    }
+
+    /**
+     * 按预算档位挑 RestTemplate：读超时在构造时固定，所以只能靠实例区分。
+     * 分档参数 <= 0 时退回默认模板，保证关掉开关也能正常工作。
+     */
+    private RestTemplate templateFor(Budget budget) {
+        if (budget == Budget.QUICK && quickBudgetMs > 0 && restTemplateQuick != null) {
+            return restTemplateQuick;
+        }
+        if (budget == Budget.LONG && longBudgetMs > 0 && restTemplateLong != null) {
+            return restTemplateLong;
+        }
+        return restTemplate;
     }
 
     /**
@@ -833,7 +930,7 @@ public class AiClient {
      */
     private ChatRound runChatRound(List<AiMessage> messages, boolean jsonMode, String model, String userId,
                                    int maxTokens, PromptEvalRecorder.Usage usage, boolean bypassCircuit,
-                                   boolean forceFastEndpoint) {
+                                   boolean forceFastEndpoint, Budget budget) {
         // 快模型独立路由：命中 ai.fast-model 才自动切；降级链上的候选模型靠 forceFastEndpoint 强制切，
         // 否则它们会带着 fast 服务商的模型名去打主端点，必然 4xx
         boolean fastRoute = forceFastEndpoint || (fastBaseUrl != null && !fastBaseUrl.trim().isEmpty()
@@ -893,9 +990,10 @@ public class AiClient {
 
         int attempts = maxRetries < 0 ? 0 : maxRetries;
         Exception lastErr = null;
+        RestTemplate template = templateFor(budget);
         for (int attempt = 0; attempt <= attempts; attempt++) {
             try {
-                ResponseEntity<String> response = restTemplate.postForEntity(
+                ResponseEntity<String> response = template.postForEntity(
                         url,
                         new HttpEntity<>(bodyStr, headers),
                         String.class);
@@ -956,11 +1054,18 @@ public class AiClient {
                 log.warn("AI 客户端错误 status={}, body={}", e.getStatusCode(), e.getResponseBodyAsString());
                 onFailure();
                 return ChatRound.failed();
-            } catch (HttpServerErrorException | ResourceAccessException e) {
-                // 5xx 或网络异常/超时：可重试
+            } catch (HttpServerErrorException e) {
+                // 5xx：对方自己炸了，可能是瞬时故障，值得原地再试一次
                 lastErr = e;
-                log.warn("AI 调用失败（第 {}/{} 次）: {}",
+                log.warn("AI 调用失败（5xx，第 {}/{} 次）: {}",
                         attempt + 1, attempts + 1, e.getMessage());
+            } catch (ResourceAccessException e) {
+                // 超时 / 连接被断：**不原地重试**。
+                // 上游排队时（免费池 1305）请求会一直挂到读超时，重试同一个模型只是把 30s 变成 60s，
+                // 一分钟里一个字节都没多拿到。换一家往往 1s 就能回，所以直接跳出进降级链。
+                lastErr = e;
+                log.warn("AI 调用超时/网络异常，不原地重试，直接降级: {}", e.getMessage());
+                break;
             }
         }
         // 走到这里的只有 5xx 和网络异常/超时（4xx 在上面已经直接返回了）。
@@ -1331,6 +1436,17 @@ public class AiClient {
     public float[] embed(String text, String userId) {
         if (text == null || text.trim().isEmpty()) return null;
         long startedAt = System.currentTimeMillis();
+        String cacheKey = embedCacheKey(text);
+        float[] cached = embedCacheGet(cacheKey);
+        if (cached != null) {
+            EMBED_CACHE_HIT.incrementAndGet();
+            log.debug("embedding 命中缓存 len={}", cached.length);
+            if (aiTraceRecorder != null) {
+                aiTraceRecorder.embed(text, cached.length, startedAt, null);
+            }
+            return cached;
+        }
+        EMBED_CACHE_MISS.incrementAndGet();
         float[] vec = null;
         Throwable error = null;
         try {
@@ -1340,17 +1456,96 @@ public class AiClient {
             error = e;
             throw e;
         } finally {
+            if (vec != null) {
+                embedCachePut(cacheKey, vec);
+            }
             if (aiTraceRecorder != null) {
                 aiTraceRecorder.embed(text, vec == null ? null : vec.length, startedAt, error);
             }
         }
     }
 
+    /**
+     * 查询向量缓存：一轮对话里同一句话会被问两次。
+     *
+     * <p>{@code ChatServiceImpl.chat()} 先调 {@code getRelevant()}（内部 embed 一次），
+     * 再调 {@code searchContext()}（又 embed 同一句）。实测单次 bge-m3 往返 0.44-0.46s，
+     * 也就是每轮白烧 ~0.9s，两次算出来的向量一模一样。
+     *
+     * <p>只缓存**查询向量**，不缓存文档分片（后者由 VectorStore 自己管，且要跟内容变更走）。
+     * 键带端点和模型名：BYOK 用户可能指向自己的 embedding 服务，同文本不同模型不能混用。
+     */
+    private final Map<String, EmbedCacheEntry> embedCache = Collections.synchronizedMap(
+            new LinkedHashMap<String, EmbedCacheEntry>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, EmbedCacheEntry> eldest) {
+                    return size() > embedCacheSize;
+                }
+            });
+
+    private static final AtomicLong EMBED_CACHE_HIT = new AtomicLong();
+    private static final AtomicLong EMBED_CACHE_MISS = new AtomicLong();
+
+    /** 缓存条目：向量 + 绝对过期时刻 */
+    private static final class EmbedCacheEntry {
+        private final float[] vec;
+        private final long expireAt;
+
+        private EmbedCacheEntry(float[] vec, long expireAt) {
+            this.vec = vec;
+            this.expireAt = expireAt;
+        }
+    }
+
+    /** embedding 端点（与 doEmbed 共用一处解析，避免两处漂移） */
+    private String embedEndpoint() {
+        return (embedBaseUrl != null && !embedBaseUrl.trim().isEmpty()
+                ? embedBaseUrl.trim() : baseUrl) + "/embeddings";
+    }
+
+    /**
+     * 缓存键：端点 + 模型 + 归一化文本。
+     * 归一化必须和 doEmbed 的截断口径一致（1500 字符），否则同一段超长文本会算出两个键。
+     */
+    private String embedCacheKey(String text) {
+        String t = text.replaceAll("\\s+", " ").trim();
+        if (t.length() > 1500) {
+            t = t.substring(0, 1500);
+        }
+        return embedEndpoint() + "#" + embeddingModel + "#" + t;
+    }
+
+    private float[] embedCacheGet(String key) {
+        EmbedCacheEntry entry = embedCache.get(key);
+        if (entry == null) {
+            return null;
+        }
+        if (entry.expireAt < System.currentTimeMillis()) {
+            embedCache.remove(key);
+            return null;
+        }
+        return entry.vec;
+    }
+
+    private void embedCachePut(String key, float[] vec) {
+        if (embedCacheSize <= 0 || vec == null) {
+            return;
+        }
+        embedCache.put(key, new EmbedCacheEntry(vec, System.currentTimeMillis() + embedCacheTtlMs));
+    }
+
+    /** 缓存命中/未命中计数，供性能测试与排障读取（不清零，进程内累计） */
+    public long embedCacheHits() {
+        return EMBED_CACHE_HIT.get();
+    }
+
+    public long embedCacheMisses() {
+        return EMBED_CACHE_MISS.get();
+    }
+
     private float[] doEmbed(String text, String userId) {
 
-        // embedding 端点：优先独立配置；未配置回落主对话地址（保持原有行为）
-        String embedUrl = (embedBaseUrl != null && !embedBaseUrl.trim().isEmpty()
-                ? embedBaseUrl.trim() : baseUrl) + "/embeddings";
+        String embedUrl = embedEndpoint();
 
         // embedding Key：显式配置 ai.embed-api-key 时用独立凭据（embedding 与对话可能分属不同服务商）；
         // 未配置时保持原逻辑：用户 Key 优先，DeepSeek 用户没有 embeddings → 回落系统 Key

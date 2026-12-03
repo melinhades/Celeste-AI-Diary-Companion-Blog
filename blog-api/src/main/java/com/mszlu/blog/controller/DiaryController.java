@@ -171,6 +171,16 @@ public class DiaryController {
         return diaryService.dreamNightTalk(param.getDreamId(), param.getMessage(), param.getHistory());
     }
 
+    /**
+     * 梦境夜话流式版：SSE 边生成边推，与阻塞版返回文案一致。
+     * 事件帧：emotion（情绪，可能缺席）/ delta（文本增量）/ done（含 dreamId）/ error（失败）。
+     */
+    @PostMapping("dream-night-talk/stream")
+    public void dreamNightTalkStream(@RequestBody DreamNightParam param,
+                                     jakarta.servlet.http.HttpServletResponse response) {
+        diaryService.dreamNightTalkStream(param.getDreamId(), param.getMessage(), param.getHistory(), response);
+    }
+
     /** Badeline 影子聊天 */
     @PostMapping("badeline-chat")
     public Result badelineChat(@RequestBody BadelineChatParam param) {

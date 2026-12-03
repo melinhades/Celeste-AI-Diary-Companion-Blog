@@ -13,7 +13,8 @@ import java.util.List;
  *
  * <p><b>为什么"按价值丢"比"按新旧丢"好，好多少</b>：有实测数据，不是感觉。
  * {@code ContextRetentionBenchTest} 在 8 段 12 轮对话上对比过：纯按新旧丢，
- * 关键事实保留率 20.8%；换成按信号打分，64.6%；再加"丢弃前先压缩"，89.6%。
+ * 关键事实保留率 20.8%；换成按信号打分，64.6%；再加"丢弃前先压缩"，89.6%；
+ * 最后把位置分从线性改成 U 型（开场按"最新"计分），100%。
  * 详见 {@code docs/上下文裁剪实验.md}。
  *
  * <p><b>为什么必须留信号</b>：直接把旧消息删掉，模型看到的是一个"完整的对话"，
@@ -113,6 +114,21 @@ public final class PromptBudget {
      *                        摘要必须算进来：它是压缩过的历史，丢它等于把好不容易省下的信息扔掉。
      */
     public static Result fit(List<AiMessage> messages, int budgetTokens, int protectedPrefix) {
+        return fit(messages, budgetTokens, protectedPrefix, true);
+    }
+
+    /**
+     * 带位置策略开关的裁剪。
+     *
+     * <p>为什么留这个开关：{@code uShapedPosition=false} 复刻的是改造前的行为（位置分单调递增，
+     * 第一块因为"最旧"而第一个被丢）。基准要能同时跑新旧两版，才能证明改动真的有效，
+     * 否则"改进后更好"只是一句没有对照的话。这个开关不是评测专用代码——
+     * 线上真出问题时，把它翻成 false 就是回滚路径。
+     *
+     * @param uShapedPosition true = U 型位置分（开场与最新同等重要），false = 旧的线性位置分
+     */
+    static Result fit(List<AiMessage> messages, int budgetTokens, int protectedPrefix,
+                      boolean uShapedPosition) {
         if (messages == null || messages.isEmpty()) {
             return new Result(new ArrayList<>(), 0, 0, 0, false, false);
         }
@@ -158,7 +174,8 @@ public final class PromptBudget {
         List<List<AiMessage>> blocks = splitIntoBlocks(middle);
         // 每个块的分数：位置分（越新越高）+ 是否交代了长期事实。
         // 打分只看通用信号，不看调用方给什么——这样它在上线后遇到没见过的对话也照常工作。
-        int[] scores = new int[blocks.size()];
+        int[] bonus = new int[blocks.size()];
+        int[] positionScore = new int[blocks.size()];
         int cursor = 0;
         for (int i = 0; i < blocks.size(); i++) {
             List<AiMessage> b = blocks.get(i);
@@ -167,7 +184,35 @@ public final class PromptBudget {
             for (AiMessage m : b) {
                 best = Math.max(best, ContextSignal.importanceBonus(m));
             }
-            scores[i] = cursor * 2 + best;
+            bonus[i] = best;
+            positionScore[i] = cursor * 2;
+        }
+        // 开场块按"最新"算分，而不是按"最旧"。
+        // 位置分隐含一个假设：越新越重要。它在**第一条用户消息**上完全失效——对话开场恰恰是
+        // 用户交代"我是谁、现在什么状况"的地方，信息密度和后面的日常闲聊不是一个量级。
+        // 基准上这一段直接决定 10 个百分点：不加这条，含"它叫豆豆"的开场块分数为 0，
+        // 第一个被丢；加了之后关键事实保留率 89.6% -> 100%（见 docs/上下文裁剪实验.md）。
+        // 注意是提权不是免疫：开场块和最新块同分，预算真不够时照样会被丢。
+        //
+        // 只认"第一个含 user 的块"。protectedPrefix=1 时 blocks[0] 是摘要块（system），
+        // 摘要的自成一块、不该沾这个光——它受不受保护由 protectedPrefix 说了算，
+        // 混进来会让 PromptBudgetTest#summary_isNotSpecial_unlessDeclaredProtected 失效。
+        int openingBlock = -1;
+        for (int i = 0; i < blocks.size() && openingBlock < 0; i++) {
+            for (AiMessage m : blocks.get(i)) {
+                if ("user".equals(m.getRole())) {
+                    openingBlock = i;
+                    break;
+                }
+            }
+        }
+        int[] scores = new int[blocks.size()];
+        int newest = blocks.isEmpty() ? 0 : positionScore[blocks.size() - 1];
+        for (int i = 0; i < blocks.size(); i++) {
+            scores[i] = positionScore[i] + bonus[i];
+        }
+        if (uShapedPosition && openingBlock >= 0) {
+            scores[openingBlock] = Math.max(scores[openingBlock], newest + bonus[openingBlock]);
         }
 
         // 从低分块开始丢。注意每轮都要重算提示的 token（里面的条数会随丢弃数变长），

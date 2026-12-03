@@ -36,12 +36,12 @@ class TurnSchedulerTest {
         TurnScheduler.ScheduleResult r = scheduler.schedule(session, "granny");
         assertEquals("granny", r.getSpeakerId());
         assertEquals("回应", r.getAction());
-        verify(aiClient, never()).chat(anyList(), anyBoolean());
+        verify(aiClient, never()).chatQuick(anyList(), anyBoolean(), any(), any());
     }
 
     @Test
     void normalJson_returnsParsedResult() {
-        when(aiClient.chat(anyList(), eq(true), any(), any())).thenReturn(
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn(
                 "{\"speakerId\":\"theo\",\"action\":\"补充\",\"publicNote\":\"西奥想补充一个角度\"}");
         addSpeech("madeline");
         TurnScheduler.ScheduleResult r = scheduler.schedule(session, null);
@@ -52,7 +52,7 @@ class TurnSchedulerTest {
 
     @Test
     void invalidSpeaker_fallbackNotLastSpeaker() {
-        when(aiClient.chat(anyList(), eq(true))).thenReturn("{\"speakerId\":\"nobody\",\"action\":\"x\"}");
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn("{\"speakerId\":\"nobody\",\"action\":\"x\"}");
         addSpeech("madeline");
         TurnScheduler.ScheduleResult r = scheduler.schedule(session, null);
         assertNotEquals("madeline", r.getSpeakerId());
@@ -61,7 +61,7 @@ class TurnSchedulerTest {
 
     @Test
     void aiReturnsNull_fallback() {
-        when(aiClient.chat(anyList(), eq(true))).thenReturn(null);
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn(null);
         addSpeech("theo");
         TurnScheduler.ScheduleResult r = scheduler.schedule(session, null);
         assertNotNull(r.getSpeakerId());
@@ -70,7 +70,7 @@ class TurnSchedulerTest {
 
     @Test
     void brokenJson_fallback() {
-        when(aiClient.chat(anyList(), eq(true))).thenReturn("not json at all {{{");
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn("not json at all {{{");
         addSpeech("badeline");
         TurnScheduler.ScheduleResult r = scheduler.schedule(session, null);
         assertNotNull(r.getSpeakerId());
@@ -80,7 +80,7 @@ class TurnSchedulerTest {
     @Test
     void fallback_picksLeastRecentlySpoken_notConsecutive() {
         // 每人发言次数不同，fallback 应选发言最少且非上一位
-        when(aiClient.chat(anyList(), eq(true))).thenReturn(null);
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn(null);
         addSpeech("madeline");
         addSpeech("theo");
         addSpeech("granny");
@@ -93,7 +93,7 @@ class TurnSchedulerTest {
 
     @Test
     void fallbackOverManyRounds_noConsecutiveAndAllAppear() {
-        when(aiClient.chat(anyList(), eq(true))).thenReturn(null);
+        when(aiClient.chatQuick(anyList(), eq(true), any(), any())).thenReturn(null);
         String last = null;
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (int i = 0; i < 20; i++) {

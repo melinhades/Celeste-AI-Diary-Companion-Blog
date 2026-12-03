@@ -166,7 +166,7 @@ public class DiaryChatPersonaChecker {
         msgs.add(new AiMessage("system", "你是 Madeline 人设检查器，只输出严格 JSON，不输出任何其他文字。"));
         msgs.add(new AiMessage("user", checkerPrompt));
 
-        String raw = aiClient.chat(msgs, true);
+        String raw = aiClient.chatQuick(msgs, true, aiClient.getModel(), null);
         if (raw == null) {
             // AI 调用失败，保守假设通过，避免中断对话
             log.warn("人格检查 AI 调用失败，保守放行");
@@ -191,7 +191,7 @@ public class DiaryChatPersonaChecker {
         List<AiMessage> msgs = new ArrayList<>();
         msgs.add(new AiMessage("system", regeneratePrompt));
         msgs.add(new AiMessage("user", "请重新生成你的回复，符合 Madeline 人设，不要违反红线规则。"));
-        return aiClient.chat(msgs);
+        return aiClient.chatQuick(msgs, false, aiClient.getModel(), null);
     }
 
     private String truncate(String s, int max) {

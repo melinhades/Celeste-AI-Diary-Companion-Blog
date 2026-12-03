@@ -27,6 +27,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -67,6 +70,27 @@ public class RoundtableEngine {
     @Autowired
     @Qualifier("aiExecutor")
     private Executor aiExecutor;
+
+    /**
+     * 每场会议各自的「旁路任务」状态。
+     *
+     * <p>引擎是单例 Bean，而一场会议可能同时有多个在跑。如果把这些状态挂在引擎实例上，
+     * 两场会议就会互相抢闸门、甚至把 A 场的评分吃掉当成 B 场的结论。按 sessionId 分桶是必须的。
+     */
+    private static final class SessionPerfState {
+        private final java.util.concurrent.atomic.AtomicBoolean summaryInFlight =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        private final java.util.concurrent.atomic.AtomicBoolean judgeInFlight =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        private final java.util.concurrent.atomic.AtomicReference<Map<String, Object>> pendingScore =
+                new java.util.concurrent.atomic.AtomicReference<>();
+    }
+
+    private final Map<String, SessionPerfState> perfStates = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private SessionPerfState perfState(RoundtableSession session) {
+        return perfStates.computeIfAbsent(session.getId(), k -> new SessionPerfState());
+    }
 
     /** 带入下一位发言者上下文的最近发言条数（滑动窗口） */
     private static final int CONTEXT_SPEECHES = 12;
@@ -117,6 +141,36 @@ public class RoundtableEngine {
     private static final long MEETING_DEADLINE_MS = 20 * 60 * 1000L;
     /** 插话门控标记：候选角色对刚才的观点不反对时输出此标记，本轮不插话（等别人说完） */
     private static final String INTERJECT_PASS = "[PASS]";
+
+    /**
+     * 旁路任务（滚动摘要 / 异步评审）专用执行器，与 aiExecutor 物理隔离。
+     *
+     * <p>不能复用 aiExecutor：一场会议要占住一个线程跑完整场，而评审结果又是会议提前
+     * 收尾的依据。两者共池时，并发会议数一旦达到核心线程数，池被会议线程占满、旁路任务
+     * 全在队列里排队，会议拿不到评分，只能跑满 MAX_SPEECHES（120 条 × 600ms = 72s）
+     * 甚至撞墙钟上限——「优化」反而把会议拖死。独立池 + CallerRunsPolicy：池饱和时任务
+     * 退回会议线程同步执行，最多慢 1~2s，但绝不会出现「永远拿不到结果」。
+     * 守护线程 + 秒级短任务，不随 Spring 生命周期关闭也不会阻塞 JVM 退出。</p>
+     */
+    private static final Executor SIDE_TASKS = new ThreadPoolExecutor(
+            2, Math.max(4, Runtime.getRuntime().availableProcessors() * 2),
+            60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64),
+            r -> {
+                Thread t = new Thread(r, "rt-side-");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.CallerRunsPolicy());
+
+    /**
+     * 每 N 条发言做一次插话判定。
+     *
+     * <p>插话判定是"为了一句可能不存在的反驳，先问一次模型"——实测九成返回 [PASS]，
+     * 而它和正常发言是同样的模型、同样的延迟，等于把整场会议的调用量直接翻倍。
+     * 每条都判会明显拉长会议总时长，隔一条判一次插话频率只是略降，节奏反而更干净
+     * （不会出现连着两句都在插嘴）。</p>
+     */
+    private static final int INTERJECT_EVERY = 2;
     /** 滑动窗口外每新增 N 条未摘要发言，触发一次增量滚动摘要 */
     private static final int SUMMARY_EVERY = 6;
     /** 滚动摘要总体积上限，超过则整体再压缩 */
@@ -176,10 +230,15 @@ public class RoundtableEngine {
                 // 0. 知识库检索：议题主人相关记忆/日记 + Celeste 公共设定，供全场引用
                 List<ContextChunk> refs = retrieveReferences(session);
 
-                // 1. 主持人开场
-                String open = callHost(session, refs,
+                // 1. 主持人开场（流式：首字 0.4s 就能上屏，阻塞版要等整段写完）
+                String open = streamHost(session, refs,
                         "会议刚开始。请用一两句话点题、说明讨论规则（每人简短发言，讨论会持续到众人形成共识为止，议题主人也可随时要求结束），并请 Madeline 先发言。称呼其他角色时一律用英文名。");
-                if (pushSpeech(session, RoundtablePersonas.HOST, "host", open)) return;
+                if (open == null || open.trim().isEmpty()) {
+                    // 流式失败时用阻塞版兜一次：开局不能没有主持人
+                    String fallbackOpen = callHost(session, refs,
+                            "会议刚开始。请用一两句话点题并请 Madeline 先发言。称呼用英文名。");
+                    if (pushSpeech(session, RoundtablePersonas.HOST, "host", fallbackOpen)) return;
+                }
 
                 // 2. 自主调度循环：TurnScheduler 选下一位发言者，
                 //    每 2 条发言推一次共识 pulse，第 12 条起每 6 条评审一次，达成共识自动收尾。
@@ -216,7 +275,7 @@ public class RoundtableEngine {
                             "publicNote", sched.getPublicNote()))) return;
 
                     String question = (forcedId != null && forcedId.equals(target.getId())) ? addressedQuestion : null;
-                    String content = callSpeaker(session, target, round, question, refs);
+                    String content = streamSpeaker(session, target, round, question, refs);
                     if (content == null || content.trim().isEmpty()) {
                         // 调度/生成过程属于内部事件，不在 transcript 展示（FR-8），静默跳过
                         consecutiveFailures++;
@@ -233,11 +292,11 @@ public class RoundtableEngine {
                         continue;
                     }
                     consecutiveFailures = 0;
-                    if (pushSpeech(session, target, "ai", content.trim())) return;
                     speechCount = session.getSpeechCount();
 
-                    // 自由插话：仅当某位角色强烈反对刚才的观点时才插一句，否则等别人说完
-                    if (speechCount < MAX_SPEECHES - 1) {
+                    // 自由插话：仅当某位角色强烈反对刚才的观点时才插一句，否则等别人说完。
+                    // 判定按 INTERJECT_EVERY 抽稀——理由见该常量注释。
+                    if (speechCount < MAX_SPEECHES - 1 && speechCount % INTERJECT_EVERY == 0) {
                         RoundtablePersonas interjector = pickInterjectionCandidate(session, target);
                         if (interjector != null) {
                             String inter = callInterjection(session, interjector, target, content.trim(), refs);
@@ -257,28 +316,44 @@ public class RoundtableEngine {
                         if (broadcast(session, "pulse", pulse)) return;
                     }
 
-                    // 评审：第 REVIEW_START 条起每 REVIEW_EVERY 条
-                    if (speechCount >= REVIEW_START && (speechCount - REVIEW_START) % REVIEW_EVERY == 0) {
-                        Map<String, Object> score = judge(session);
-                        if (score != null && !Boolean.TRUE.equals(score.get("fallback"))) {
-                            int avg = (int) score.get("avg");
-                            if (avg >= COMPLETE_AVG_THRESHOLD) {
-                                finalScore = score;
-                                break;
-                            }
-                            // 自我反思：分数不达标时主持人当众点短板并追问，推着讨论补课
-                            if (avg < REFLECT_BELOW) {
-                                String weak = String.valueOf(score.get("weakest"));
-                                String reflect = callHost(session, refs,
-                                        "刚结束的内部评审里，「" + dimLabel(weak) + "」这一项最弱（均分只有 " + avg + "）。"
-                                        + "请用一两句话当众点出讨论在这个维度上的具体不足，并向最相关的人追问一句，"
-                                        + "把讨论往实处推。这是中场追问，不是总结，不许收尾。称呼用英文名。");
-                                if (reflect != null && !reflect.trim().isEmpty()) {
-                                    if (pushSpeech(session, RoundtablePersonas.HOST, "host", reflect.trim())) return;
-                                    trace(session, "reflect", "avg=" + avg + " weakest=" + weak, reflect.trim(), 0);
-                                }
+                    // 评审：本轮**消费**上一轮异步评审的结果，再**发起**本轮评审。
+                    // 为什么改成异步：judge 是 1-2s 的阻塞调用（要传最多 6000 字的逐字稿让模型打分），
+                    // 插在发言循环里会把「下一位发言者」的登场硬生生推后 1-2 秒，
+                    // 用户看到的就是圆桌每隔几条发言卡一下。评分对时序完全不敏感，晚一轮用上不影响结论。
+                    SessionPerfState perf = perfState(session);
+                    Map<String, Object> score = perf.pendingScore.getAndSet(null);
+                    if (score != null && !Boolean.TRUE.equals(score.get("fallback"))) {
+                        int avg = (int) score.get("avg");
+                        if (avg >= COMPLETE_AVG_THRESHOLD) {
+                            finalScore = score;
+                            break;
+                        }
+                        // 自我反思：分数不达标时主持人当众点短板并追问，推着讨论补课
+                        if (avg < REFLECT_BELOW) {
+                            String weak = String.valueOf(score.get("weakest"));
+                            String reflect = streamHost(session, refs,
+                                    "刚结束的内部评审里，「" + dimLabel(weak) + "」这一项最弱（均分只有 " + avg + "）。"
+                                    + "请用一两句话当众点出讨论在这个维度上的具体不足，并向最相关的人追问一句，"
+                                    + "把讨论往实处推。这是中场追问，不是总结，不许收尾。称呼用英文名。");
+                            if (reflect != null && !reflect.trim().isEmpty()) {
+                                trace(session, "reflect", "avg=" + avg + " weakest=" + weak, reflect.trim(), 0);
                             }
                         }
+                    }
+                    if (speechCount >= REVIEW_START && (speechCount - REVIEW_START) % REVIEW_EVERY == 0
+                            && perf.judgeInFlight.compareAndSet(false, true)) {
+                        SIDE_TASKS.execute(() -> {
+                            try {
+                                Map<String, Object> s = judge(session);
+                                if (s != null) {
+                                    perf.pendingScore.set(s);
+                                }
+                            } catch (Exception e) {
+                                log.warn("异步评审失败（不影响讨论） sessionId={}: {}", session.getId(), e.getMessage());
+                            } finally {
+                                perf.judgeInFlight.set(false);
+                            }
+                        });
                     }
 
                     // 轮次间隔：模型响应快时不留间隔会连着刷，观感像"疯狂输出"。
@@ -297,12 +372,20 @@ public class RoundtableEngine {
 
                 drainInterjections(session);
 
-                String closing = callHost(session, refs,
+                String closing = streamHost(session, refs,
                         "讨论结束。请用口语化的一小段做总结：共识是什么、主要分歧是什么、给用户的可行建议是什么。不要分点、不要 JSON。");
-                if (closing != null && !closing.trim().isEmpty()) {
-                    if (pushSpeech(session, RoundtablePersonas.HOST, "host", closing.trim())) return;
+                if (closing == null || closing.trim().isEmpty()) {
+                    String fallbackClosing = callHost(session, refs,
+                            "讨论结束。用一小段话总结共识、分歧与建议。不要分点、不要 JSON。");
+                    if (fallbackClosing != null && !fallbackClosing.trim().isEmpty()) {
+                        if (pushSpeech(session, RoundtablePersonas.HOST, "host", fallbackClosing.trim())) return;
+                    }
                 }
 
+                if (finalScore == null) {
+                    // 先收异步评审可能已经算完但还没被消费的那一份，省一次 1-2s 的同步打分
+                    finalScore = perfState(session).pendingScore.getAndSet(null);
+                }
                 if (finalScore == null) {
                     // 评审过程是内部事件，不向前端广播 notice（FR-8）
                     finalScore = judge(session);
@@ -327,18 +410,18 @@ public class RoundtableEngine {
                 log.warn("圆桌会议异常 sessionId={}, userId={}", session.getId(), session.getUserId(), e);
                 broadcast(session, "error", mapOf("text", "会议中断：" + e.getMessage()));
                 persistSession(session);
+            } finally {
+                // 旁路状态按 session 分桶，会议结束必须摘掉，否则引擎单例会一直攒着历史会议的对象
+                perfStates.remove(session.getId());
             }
         });
     }
 
     // ==================== 发言调用 ====================
 
-    /**
-     * 调某个 AI 角色，返回纯文本发言（失败返回 null）。
-     * @param addressedQuestion 非空表示人类用户刚刚点名叫这个角色，必须直接回答该问题
-     */
-    private String callSpeaker(RoundtableSession session, RoundtablePersonas p, int round,
-                               String addressedQuestion, List<ContextChunk> refs) {
+    /** 发言提示词：只有流式版在用（阻塞版 callSpeaker 已随流式改造删除），避免两套口径漂移 */
+    private List<AiMessage> buildSpeakerMessages(RoundtableSession session, RoundtablePersonas p, int round,
+                                                 String addressedQuestion, List<ContextChunk> refs) {
         List<AiMessage> msgs = new ArrayList<>();
         msgs.add(new AiMessage("system", p.systemPrompt()));
 
@@ -366,7 +449,108 @@ public class RoundtableEngine {
                         "1~2 句话、不超过 60 个字，直接说：\n");
         }
         msgs.add(new AiMessage("user", user.toString()));
-        return aiClient.chat(msgs, false, aiClient.getModel(), session.getUserId(), SPEECH_MAX_TOKENS);
+        return msgs;
+    }
+
+    /**
+     * 流式发言：turn_start 立刻下发，文本随模型生成逐段推进，不再等整段生成完再装打字机。
+     * <p>
+     * 难点是 [emo:xxx] / [sfx:xxx] 标记可能出现在句子里，不能边流边发原文。
+     * 这里保留 32 字符回退窗口：窗口内的内容暂不下发，确保任何标记在完整闭合后才被处理；
+     * 标记剥离后表情/音效事件立即单独下发，前端据此换立绘，正文里不会漏出方括号。
+     *
+     * @return 已经下发给前端的干净正文；生成失败返回 null
+     */
+    private String streamSpeaker(RoundtableSession session, RoundtablePersonas p, int round,
+                                 String addressedQuestion, List<ContextChunk> refs) throws InterruptedException {
+        List<AiMessage> msgs = buildSpeakerMessages(session, p, round, addressedQuestion, refs);
+        long ts = System.currentTimeMillis();
+        if (sendEvent(session, "turn_start", mapOf(
+                "speakerId", p.getId(), "role", "ai", "name", p.getEnName(),
+                "color", p.getColor(), "ts", ts))) {
+            return null;
+        }
+        Emitter e = new Emitter(session, p, ts);
+        try {
+            aiClient.streamChat(msgs, e::accept, session.getUserId());
+        } catch (RuntimeException ex) {
+            log.warn("圆桌流式发言失败 speaker={} sessionId={}: {}", p.getId(), session.getId(), ex.getMessage());
+        }
+        e.flush();
+        if (e.emitted.length() == 0) {
+            return null;
+        }
+        session.addSpeech(p.getId(), p.getEnName(), p.getColor(), "ai", e.emitted.toString());
+        sendEvent(session, "turn_end", mapOf("speakerId", p.getId(), "ts", ts));
+        return e.emitted.toString();
+    }
+
+    /** 流式发言的标记安全发射器：回退窗口 + 标记剥离 + 增量下发 */
+    private final class Emitter {
+
+        private static final int HOLDBACK = 32;
+
+        private final RoundtableSession session;
+        private final RoundtablePersonas persona;
+        private final long ts;
+        private final StringBuilder pending = new StringBuilder();
+        private final StringBuilder emitted = new StringBuilder();
+        private final String[] emo = new String[1];
+        private final String[] sfx = new String[1];
+        private boolean emoSent;
+        private boolean sfxSent;
+        /** 客户端断开或线程被中断：后续帧一律不再写 */
+        private boolean stopped;
+
+        private Emitter(RoundtableSession session, RoundtablePersonas persona, long ts) {
+            this.session = session;
+            this.persona = persona;
+            this.ts = ts;
+        }
+
+        private void accept(String delta) {
+            if (stopped || delta == null || delta.isEmpty()) return;
+            pending.append(delta);
+            drain(false);
+        }
+
+        private void flush() {
+            drain(true);
+        }
+
+        /** 发一帧；中断异常在这里收敛成 stopped（Consumer 回调不允许抛受检异常） */
+        private void emit(String event, Map<String, Object> payload) {
+            if (stopped) return;
+            try {
+                if (sendEvent(session, event, payload)) stopped = true;
+            } catch (InterruptedException e) {
+                stopped = true;
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        private void drain(boolean tail) {
+            if (stopped) return;
+            int safe = tail ? pending.length() : pending.length() - HOLDBACK;
+            if (safe <= 0) return;
+            String chunk = pending.substring(0, safe);
+            pending.delete(0, safe);
+
+            // 标记可能落在块内：先剥离再下发，正文里绝不出现 [emo:xxx]
+            String noEmo = stripEmoMarkers(chunk, persona.getId(), emo);
+            String clean = stripSfxMarkers(noEmo, sfx);
+            if (!emoSent && emo[0] != null) {
+                emoSent = true;
+                emit("emo", mapOf("speakerId", persona.getId(), "kind", emo[0], "ts", ts));
+            }
+            if (!sfxSent && sfx[0] != null && allowSfx(session, persona.getId(), ts)) {
+                sfxSent = true;
+                emit("sfx", mapOf("speakerId", persona.getId(), "kind", sfx[0], "ts", ts));
+            }
+            if (clean.isEmpty()) return;
+            emitted.append(clean);
+            emit("delta", mapOf("speakerId", persona.getId(), "text", clean));
+        }
     }
 
     /**
@@ -388,7 +572,8 @@ public class RoundtableEngine {
             user.append("- 不许自说自话另起话题，不许顺着补充，不许重复任何人说过的观点。\n");
             user.append("如果你不反对，或者只是想补充、追问、表示赞同，什么都别说，只回复 ").append(INTERJECT_PASS).append("。");
             msgs.add(new AiMessage("user", user.toString()));
-            String out = aiClient.chat(msgs, false, aiClient.getModel(), session.getUserId(), INTERJECT_MAX_TOKENS);
+            String out = aiClient.chatQuick(msgs, false, aiClient.fastModelOrMain(),
+                    session.getUserId(), INTERJECT_MAX_TOKENS);
             if (out == null) return null;
             String trimmed = out.trim();
             // 门控：不反对就跳过本次插话
@@ -403,8 +588,15 @@ public class RoundtableEngine {
         }
     }
 
-    /** 调主持人 */
+    /** 调主持人（阻塞版）：只留作没有说话流可用的兜底 */
     private String callHost(RoundtableSession session, List<ContextChunk> refs, String instruction) {
+        return aiClient.chatQuick(hostMessages(session, refs, instruction), false,
+                aiClient.fastModelOrMain(), session.getUserId());
+    }
+
+    /** 主持人消息装配：阻塞版与流式版共用一套口径，避免两条路写法漂移 */
+    private List<AiMessage> hostMessages(RoundtableSession session, List<ContextChunk> refs,
+                                         String instruction) {
         List<AiMessage> msgs = new ArrayList<>();
         msgs.add(new AiMessage("system", RoundtablePersonas.hostPrompt(session.getTopic())));
         StringBuilder user = new StringBuilder();
@@ -416,7 +608,40 @@ public class RoundtableEngine {
         }
         user.append(instruction);
         msgs.add(new AiMessage("user", user.toString()));
-        return aiClient.chat(msgs, false, aiClient.getModel(), session.getUserId());
+        return msgs;
+    }
+
+    /**
+     * 主持人发言的流式版：开场 / 中场追问 / 收尾。
+     *
+     * <p>为什么值得单独一条路：开场是整场会议的第一印象。阻塞版要等模型把整段话写完
+     * 才一次性推下去（实测 1.83s），这期间前端是纯空白；改成流式后首字 0.41s 就到，
+     * 剩下的字边生成边播，观感从「卡住」变成「主持人正在说话」。
+     * 追问与收尾同样是短文本，流式没有任何副作用。
+     */
+    private String streamHost(RoundtableSession session, List<ContextChunk> refs, String instruction)
+            throws InterruptedException {
+        RoundtablePersonas p = RoundtablePersonas.HOST;
+        List<AiMessage> msgs = hostMessages(session, refs, instruction);
+        long ts = System.currentTimeMillis();
+        if (sendEvent(session, "turn_start", mapOf(
+                "speakerId", p.getId(), "role", "host", "name", p.getEnName(),
+                "color", p.getColor(), "ts", ts))) {
+            return null;
+        }
+        Emitter e = new Emitter(session, p, ts);
+        try {
+            aiClient.streamChat(msgs, e::accept, session.getUserId());
+        } catch (RuntimeException ex) {
+            log.warn("圆桌主持流式发言失败 sessionId={}: {}", session.getId(), ex.getMessage());
+        }
+        e.flush();
+        if (e.emitted.length() == 0) {
+            return null;
+        }
+        session.addSpeech(p.getId(), p.getEnName(), p.getColor(), "host", e.emitted.toString());
+        sendEvent(session, "turn_end", mapOf("speakerId", p.getId(), "ts", ts));
+        return e.emitted.toString();
     }
 
     // ==================== 知识库检索 ====================
@@ -505,7 +730,23 @@ public class RoundtableEngine {
         int overflow = all.size() - CONTEXT_SPEECHES;
         if (overflow <= 0) return;
         if (overflow - session.getSummarizedUpTo() < SUMMARY_EVERY) return;
+        // 旁路异步：摘要只在 recentRecord() 里被读，晚一轮用上没有语义损失，
+        // 但同步跑会把「下一位发言者」的登场硬生生推迟 1-2 秒，用户看到的就是圆桌卡了一下。
+        // 用 CAS 闸门防止上一条还没跑完又提交一条（两次并发写 rollingSummary 会互相覆盖）。
+        if (!perfState(session).summaryInFlight.compareAndSet(false, true)) return;
+        SIDE_TASKS.execute(() -> {
+            try {
+                summarizeOverflow(session, all, overflow);
+            } catch (Exception e) {
+                log.warn("滚动摘要失败（不影响讨论） sessionId={}: {}", session.getId(), e.getMessage());
+            } finally {
+                perfState(session).summaryInFlight.set(false);
+            }
+        });
+    }
 
+    /** 滚动摘要的实际工作，已移到 aiExecutor 上执行；异常由调用方兜住 */
+    private void summarizeOverflow(RoundtableSession session, List<Map<String, Object>> all, int overflow) {
         long t0 = System.currentTimeMillis();
         try {
             StringBuilder older = new StringBuilder();
@@ -513,18 +754,18 @@ public class RoundtableEngine {
                 Map<String, Object> m = all.get(i);
                 older.append("【").append(m.get("name")).append("】").append(m.get("content")).append("\n");
             }
-            String raw = aiClient.chat(Collections.singletonList(new AiMessage("user",
+            String raw = aiClient.chatQuick(Collections.singletonList(new AiMessage("user",
                     PromptBuilder.roundtableSummaryPrompt(session.getTopic(), older.toString()))),
-                    false, aiClient.getModel(), session.getUserId());
+                    false, aiClient.fastModelOrMain(), session.getUserId());
             if (raw != null && !raw.trim().isEmpty()) {
                 String fresh = raw.trim();
                 String prev = session.getRollingSummary();
                 String merged = prev.isEmpty() ? fresh : prev + "\n" + fresh;
                 if (merged.length() > SUMMARY_MAX_CHARS) {
-                    String re = aiClient.chat(Collections.singletonList(new AiMessage("user",
+                    String re = aiClient.chatQuick(Collections.singletonList(new AiMessage("user",
                             "把下面的圆桌讨论摘要整体压缩到 " + SUMMARY_MAX_CHARS + " 字以内，"
                                     + "优先保留未解决的分歧、关键决定和用户的实际处境，只输出压缩结果：\n" + merged)),
-                            false, aiClient.getModel(), session.getUserId());
+                            false, aiClient.fastModelOrMain(), session.getUserId());
                     merged = (re != null && !re.trim().isEmpty()) ? re.trim()
                             : merged.substring(merged.length() - SUMMARY_MAX_CHARS);
                 }
@@ -570,9 +811,9 @@ public class RoundtableEngine {
             List<Map<String, Object>> all = session.getTranscript();
             if (all.size() < 6 || session.getUserId() == null) return;
             String digest = transcriptDigest(session, 3500);
-            String raw = aiClient.chat(Collections.singletonList(new AiMessage("user",
+            String raw = aiClient.chatQuick(Collections.singletonList(new AiMessage("user",
                     PromptBuilder.roundtableMemoryPrompt(session.getTopic(), digest))),
-                    true, aiClient.getModel(), session.getUserId());
+                    true, aiClient.fastModelOrMain(), session.getUserId());
             if (raw == null) return;
             JSONArray arr = JSON.parseObject(raw).getJSONArray("memories");
             if (arr == null || arr.isEmpty()) return;
@@ -638,9 +879,9 @@ public class RoundtableEngine {
             record.setLength(6000);
         }
         long t0 = System.currentTimeMillis();
-        String raw = aiClient.chat(java.util.Collections.singletonList(
+        String raw = aiClient.chatQuick(java.util.Collections.singletonList(
                 new AiMessage("user", PromptBuilder.roundtableJudgePrompt(session.getTopic(), record.toString()))),
-                true, aiClient.getModel(), session.getUserId());
+                true, aiClient.fastModelOrMain(), session.getUserId());
         if (raw == null) return fallback;
         try {
             JSONObject json = JSON.parseObject(raw);
