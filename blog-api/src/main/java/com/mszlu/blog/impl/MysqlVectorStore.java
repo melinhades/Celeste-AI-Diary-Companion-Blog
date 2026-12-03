@@ -21,7 +21,9 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -50,18 +52,45 @@ public class MysqlVectorStore implements VectorStore {
      */
     private static final long CACHE_TTL_MS = 30 * 60 * 1000L;
 
+    /**
+     * 缓存片（每用户一片）数量上限。
+     * <p>
+     * 原来 {@code VEC_CACHE} 只增不减：只有 invalidate 才删、TTL 只在被访问时检查，
+     * 一个长期不再登录的用户会永久占着一片（里面是全量 1024 维向量）。用户量上来后
+     * 这就是一条只涨不落的内存曲线。超过上限先淘汰过期片，再淘汰最久未访问的。
+     */
+    static final int MAX_CACHED_USERS = 512;
+
+    /**
+     * 单次检索允许从库里取的最大候选行数。
+     * <p>
+     * {@code rag.recall.*} 是给人调的，但拼进 {@code limit} 之后一旦填错（比如多写一个 0）
+     * 就会一次性把上万行 1024 维 JSON 全解析进内存，请求直接卡死。这里做硬兜底：
+     * 配置值再大也只取到这个上限，并把实际生效值打出来便于发现配置写错。
+     */
+    static final int MAX_CANDIDATES_PER_SEARCH = 2_000;
+
     /** 缓存命中/未命中计数：只用于排障与测试断言，不参与检索逻辑 */
     private final AtomicLong cacheHit = new AtomicLong();
     private final AtomicLong cacheMiss = new AtomicLong();
+
+    /** 候选上限被钳制过只提示一次，避免每轮对话刷 WARN */
+    private static final AtomicBoolean LIMIT_CLAMP_WARNED = new AtomicBoolean();
 
     /** 单个用户的向量缓存片：一份向量表 + 这片缓存的创建时间 */
     private static final class CacheBucket {
 
         private final ConcurrentHashMap<String, float[]> vectors = new ConcurrentHashMap<>();
         private final long loadedAt = System.currentTimeMillis();
+        /** 最近一次被检索命中/写入的时间，供容量淘汰挑最旧的片 */
+        private volatile long lastAccess = loadedAt;
 
         private boolean expired(long nowMs) {
             return nowMs - loadedAt > CACHE_TTL_MS;
+        }
+
+        private void touch(long nowMs) {
+            lastAccess = nowMs;
         }
     }
 
@@ -142,7 +171,7 @@ public class MysqlVectorStore implements VectorStore {
         // 用户记忆超过窗口后，新写的记忆永远进不了候选池，表现为"AI 记不住最近的事"。
         // orderBy 必须在 last() 之前，否则 limit 会拼在 order by 前面导致 SQL 语法错误。
         pool.orderByDesc(Memory::getCreateDate);
-        pool.last("limit " + memoryRecallLimit);
+        pool.last("limit " + safeLimit(memoryRecallLimit, "memory"));
 
         List<VectorHit> hits = new ArrayList<>();
         for (Memory m : memoryMapper.selectList(pool)) {
@@ -168,7 +197,7 @@ public class MysqlVectorStore implements VectorStore {
         pool.isNotNull(DocumentChunk::getEmbedding);
         // 同上：按时间倒序取最近窗口，避免旧分片占满名额导致新日记检索不到
         pool.orderByDesc(DocumentChunk::getCreateDate);
-        pool.last("limit " + diaryRecallLimit);
+        pool.last("limit " + safeLimit(diaryRecallLimit, "diary"));
 
         List<VectorHit> hits = new ArrayList<>();
         for (DocumentChunk c : chunkMapper.selectList(pool)) {
@@ -192,7 +221,10 @@ public class MysqlVectorStore implements VectorStore {
         pool.isNull(DocumentChunk::getUserId);
         pool.eq(DocumentChunk::getSource, "lore");
         pool.isNotNull(DocumentChunk::getEmbedding);
-        pool.last("limit " + loreRecallLimit);
+        // lore 是公共设定，不随时间衰减，但同样要按写入时间倒序：
+        // 无 ORDER BY 的 LIMIT 取的是物理顺序，新增设定永远排在后面进不了候选池。
+        pool.orderByDesc(DocumentChunk::getCreateDate);
+        pool.last("limit " + safeLimit(loreRecallLimit, "lore"));
 
         List<VectorHit> hits = new ArrayList<>();
         for (DocumentChunk c : chunkMapper.selectList(pool)) {
@@ -348,6 +380,7 @@ public class MysqlVectorStore implements VectorStore {
             } else {
                 float[] hit = bucket.vectors.get(recordId);
                 if (hit != null) {
+                    bucket.touch(nowMs);
                     cacheHit.incrementAndGet();
                     return hit;
                 }
@@ -357,7 +390,9 @@ public class MysqlVectorStore implements VectorStore {
         if (parsed != null) {
             CacheBucket target = VEC_CACHE.computeIfAbsent(cacheKey, k -> new CacheBucket());
             target.vectors.put(recordId, parsed);
+            target.touch(nowMs);
             cacheMiss.incrementAndGet();
+            evictIfNeeded(nowMs);
         }
         return parsed;
     }
@@ -365,6 +400,60 @@ public class MysqlVectorStore implements VectorStore {
     /** lore 的 userId 是 null，缓存片用固定 key 归类 */
     private static String cacheKeyOf(String userId) {
         return (userId == null || userId.isEmpty()) ? "__lore__" : userId;
+    }
+
+    /**
+     * 候选窗口兜底：把配置值钳制在 [1, {@link #MAX_CANDIDATES_PER_SEARCH}]。
+     * <p>
+     * 小于等于 0 时退回该集合的默认值（原来会直接拼出 {@code limit 0}，一条都取不到）；
+     * 超上限时截断并只告警一次。正常配置下返回值与配置值完全相同，行为不变。
+     */
+    static int safeLimit(int configured, String collection) {
+        if (configured <= 0) {
+            return switch (collection) {
+                case "memory" -> 200;
+                case "diary" -> 300;
+                default -> 500;
+            };
+        }
+        if (configured <= MAX_CANDIDATES_PER_SEARCH) {
+            return configured;
+        }
+        if (LIMIT_CLAMP_WARNED.compareAndSet(false, true)) {
+            log.warn("rag.recall.{} = {} 超过单次检索上限 {}，已钳制；请检查配置是否多写了 0",
+                    collection, configured, MAX_CANDIDATES_PER_SEARCH);
+        }
+        return MAX_CANDIDATES_PER_SEARCH;
+    }
+
+    /**
+     * 缓存片容量兜底：超过 {@link #MAX_CACHED_USERS} 先清过期片，仍超则淘汰最久未访问的一片。
+     * <p>
+     * 与 {@link com.mszlu.blog.service.ai.SseReplayBuffer} 的淘汰口径一致，宁可误删一片
+     * （下次检索最多重解析一次）也不能让进程内存随用户数无限增长。
+     */
+    private void evictIfNeeded(long nowMs) {
+        if (VEC_CACHE.size() <= MAX_CACHED_USERS) {
+            return;
+        }
+        VEC_CACHE.entrySet().removeIf(e -> e.getValue().expired(nowMs));
+        // 循环压回上限内：一次只删一片的话，超限 N 片要等 N 次检索才收敛，
+        // 期间内存一直是超的。当前用户的片刚 touch 过，不会被选为最旧。
+        while (VEC_CACHE.size() > MAX_CACHED_USERS) {
+            String oldestKey = null;
+            long oldest = Long.MAX_VALUE;
+            for (Map.Entry<String, CacheBucket> e : VEC_CACHE.entrySet()) {
+                long access = e.getValue().lastAccess;
+                if (access < oldest) {
+                    oldest = access;
+                    oldestKey = e.getKey();
+                }
+            }
+            if (oldestKey == null) {
+                return;
+            }
+            VEC_CACHE.remove(oldestKey);
+        }
     }
 
     /** 累计命中率（百分比，无数据时返回 0）：排障用，说明「缓存真在起作用」还是「每次都在重解析」 */

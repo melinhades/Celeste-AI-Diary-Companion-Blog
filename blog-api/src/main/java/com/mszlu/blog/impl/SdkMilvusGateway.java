@@ -71,25 +71,60 @@ public final class SdkMilvusGateway implements MilvusGateway {
     /** 已确认存在且已 load 的集合，避免每次都 describe + load */
     private final Set<VectorCollection> ready = ConcurrentHashMap.newKeySet();
 
+    /** 本地/自建 Milvus 走明文 gRPC（无 TLS），保留此签名方便测试与单机部署 */
     public SdkMilvusGateway(String host, int port, String database, String username, String password,
                             long timeoutMs, String metric, int hnswM, int hnswEfConstruction, int searchEf) {
+        this(host, port, database, username, password, null, false,
+                timeoutMs, metric, hnswM, hnswEfConstruction, searchEf);
+    }
+
+    /**
+     * 无 token 版本，兼容自建 Milvus 的账号密码鉴权。
+     *
+     * @param secure 是否走 TLS。托管服务（Zilliz Cloud / Milvus 开启 TLS）必须为 true，
+     *               否则握手阶段就会失败；自建单机默认 false 保持零配置可用。
+     */
+    public SdkMilvusGateway(String host, int port, String database, String username, String password,
+                            boolean secure, long timeoutMs, String metric,
+                            int hnswM, int hnswEfConstruction, int searchEf) {
+        this(host, port, database, username, password, null, secure,
+                timeoutMs, metric, hnswM, hnswEfConstruction, searchEf);
+    }
+
+    /**
+     * @param token 托管服务的 API Key（Zilliz Cloud）。非空时优先走 token 鉴权。
+     */
+    public SdkMilvusGateway(String host, int port, String database, String username, String password,
+                            String token, boolean secure, long timeoutMs, String metric,
+                            int hnswM, int hnswEfConstruction, int searchEf) {
         ConnectParam.Builder connect = ConnectParam.newBuilder()
                 .withHost(host)
                 .withPort(port)
+                .withSecure(secure)
                 .withConnectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .withRpcDeadline(timeoutMs, TimeUnit.MILLISECONDS);
         if (StringUtils.hasText(database)) {
             connect.withDatabaseName(database);
         }
-        if (StringUtils.hasText(username) && StringUtils.hasText(password)) {
-            connect.withAuthorization(username, password);
+        if (StringUtils.hasText(token)) {
+            connect.withToken(token);
+        } else if (StringUtils.hasText(username) && StringUtils.hasText(password)) {
+            if ("token".equalsIgnoreCase(username.trim())) {
+                // Zilliz Cloud 的文档写的是 username=token + password=<API Key>，但 SDK 的
+                // withAuthorization 会把它拼成 "token:<key>" 再 base64，而 Zilliz 只认裸 key——
+                // 实测这种写法一律 UNAUTHENTICATED，必须换成 withToken。
+                connect.withToken(password);
+            } else {
+                connect.withAuthorization(username, password);
+            }
         }
         this.client = new MilvusServiceClient(connect.build());
         this.metricType = MetricType.valueOf(StringUtils.hasText(metric) ? metric : "COSINE");
         this.indexExtraParam = "{\"M\":" + hnswM + ",\"efConstruction\":" + hnswEfConstruction + "}";
         this.searchExtraParam = "{\"ef\":" + searchEf + "}";
-        log.info("Milvus 客户端已初始化: {}:{}/{} metric={} index={}",
-                host, port, StringUtils.hasText(database) ? database : "default", this.metricType, indexExtraParam);
+        log.info("Milvus 客户端已初始化: {}:{}/{} tls={} metric={} index={}",
+                host, port, StringUtils.hasText(database) ? database : "default",
+                secure, this.metricType, indexExtraParam);
     }
 
     @Override
@@ -147,14 +182,37 @@ public final class SdkMilvusGateway implements MilvusGateway {
     }
 
     private void createIndex(String name) {
-        CreateIndexParam param = CreateIndexParam.newBuilder()
+        CreateIndexParam hnsw = CreateIndexParam.newBuilder()
                 .withCollectionName(name)
                 .withFieldName(VECTOR_FIELD)
                 .withIndexType(IndexType.HNSW)
                 .withMetricType(metricType)
                 .withExtraParam(indexExtraParam)
                 .build();
-        check(client.createIndex(param), "createIndex(" + name + ")");
+        R<?> resp = client.createIndex(hnsw);
+        if (resp != null && resp.getStatus() != null && resp.getStatus() == 0) {
+            return;
+        }
+        // 托管服务（如 Zilliz Cloud Serverless）不一定允许显式指定 HNSW 和自定义 M / efConstruction，
+        // 会直接拒绝建索引。这里不能让它抛出去：createIndex 在 ensureCollection 里，
+        // 一抛就是每次 upsert / search 都失败，等于整个 RAG 写入路径挂掉。
+        // 退回 AUTOINDEX 让服务端自选索引，至少保证可用（检索质量由服务端决定）。
+        String hnswError = resp == null ? "空响应"
+                : (resp.getException() == null ? "status=" + resp.getStatus() : resp.getException().getMessage());
+        log.warn("建 HNSW 索引被拒绝({})，改用 AUTOINDEX: collection={}", hnswError, name);
+
+        CreateIndexParam auto = CreateIndexParam.newBuilder()
+                .withCollectionName(name)
+                .withFieldName(VECTOR_FIELD)
+                .withIndexType(IndexType.AUTOINDEX)
+                .withMetricType(metricType)
+                .build();
+        R<?> fallback = client.createIndex(auto);
+        if (fallback != null && fallback.getStatus() != null && fallback.getStatus() == 0) {
+            log.info("集合 {} 改用 AUTOINDEX（服务端自选索引类型）", name);
+            return;
+        }
+        check(fallback, "createIndex(" + name + ")");
     }
 
     /** 读取既有集合的向量维度；读不到返回 -1（交给 Milvus 在写入时报错） */

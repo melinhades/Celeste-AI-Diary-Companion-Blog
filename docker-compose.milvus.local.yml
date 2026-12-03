@@ -1,0 +1,14 @@
+# 本地真机验证用 override：只在镜像站拉不到 minio 固定 tag 时叠加使用。
+# 背景：docker.1panel.live 等加速源对整个 minio/minio 仓库返回 403，
+#   RELEASE.2023-03-20T20-16-18Z 无法拉取；本机已有 minio/minio:latest（RELEASE.2025-09-07）。
+# Milvus 2.3.9 走 S3 协议访问，MinIO 版本较新不影响接口兼容性。
+#
+# 用法：
+#   docker compose -f docker-compose.milvus.yml -f docker-compose.milvus.local.yml up -d
+services:
+  minio:
+    image: minio/minio:latest
+    environment:
+      # 新版 MinIO 用 ROOT_USER/ROOT_PASSWORD；与 milvus 默认 minioadmin 凭据保持一致
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
