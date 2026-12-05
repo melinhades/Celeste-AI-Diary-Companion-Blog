@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>和 Madeline 一起写日记 · Celeste AI 日记伴侣</title>
+<meta name="description" content="一个《蔚蓝》(Celeste) 主题的 AI 日记伴侣 + 博客：写下日记，Madeline 陪你聊；想分享的部分，一键发成博客。附在线体验、演示视频与开源仓库。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="和 Madeline 一起写日记 · Celeste AI 日记伴侣">
+<meta property="og:description" content="写日记有人陪，想分享再发成博客。AI 圆桌、每日明信片、镜中 Badeline、金羽毛呼吸小游戏——一个能真的打开来玩的项目。">
+<meta property="og:image" content="https://instapix.icu/promo/hero.jpg">
+<meta property="og:url" content="https://instapix.icu/promo.html">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="和 Madeline 一起写日记 · Celeste AI 日记伴侣">
+<meta name="twitter:description" content="写日记有人陪，想分享再发成博客。">
+<meta name="twitter:image" content="https://instapix.icu/promo/hero.jpg">
+<link rel="icon" href="favicon.ico">
+<style>
+  :root{ --bg:#0b1026; --bg2:#1b2145; --card:rgba(255,255,255,.07); --line:rgba(255,255,255,.14); --txt:#eef1ff; --sub:#b9c2e8; --warm:#ffc07a; --blue:#8fb6ff; }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--txt);background:var(--bg);line-height:1.7}
+  .stars{position:fixed;inset:0;z-index:0;pointer-events:none;background:
+    radial-gradient(1px 1px at 12% 18%,#fff,transparent),radial-gradient(1px 1px at 28% 7%,#fff,transparent),
+    radial-gradient(1px 1px at 46% 22%,#fff,transparent),radial-gradient(1px 1px at 68% 11%,#fff,transparent),
+    radial-gradient(1px 1px at 84% 27%,#fff,transparent),radial-gradient(1px 1px at 7% 44%,#fff,transparent),
+    radial-gradient(1px 1px at 57% 38%,#fff,transparent),radial-gradient(1px 1px at 92% 52%,#fff,transparent);
+    opacity:.55}
+  .mountain{position:fixed;left:0;right:0;bottom:0;height:38vh;z-index:0;pointer-events:none;
+    background:linear-gradient(180deg,transparent,rgba(9,14,38,.9)),
+    linear-gradient(135deg,transparent 46%,rgba(60,72,140,.35) 47%,transparent 48%),
+    linear-gradient(45deg,transparent 56%,rgba(60,72,140,.28) 57%,transparent 58%);}
+  .wrap{position:relative;z-index:1;max-width:960px;margin:0 auto;padding:56px 22px 80px}
+  .kicker{font-size:13px;letter-spacing:.18em;color:var(--blue);text-transform:uppercase;margin:0 0 14px}
+  h1{font-size:clamp(30px,5.4vw,52px);line-height:1.25;margin:0 0 18px;font-weight:800;letter-spacing:-.01em}
+  h1 em{font-style:normal;color:var(--warm)}
+  .lead{font-size:clamp(16px,2.2vw,19px);color:var(--sub);max-width:640px;margin:0 0 30px}
+  .btns{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:20px}
+  a.btn{display:inline-block;padding:12px 22px;border-radius:999px;text-decoration:none;font-weight:700;font-size:15px;transition:transform .15s,box-shadow .15s}
+  a.btn:hover{transform:translateY(-2px)}
+  .primary{background:linear-gradient(135deg,#ffcf94,#ff9f68);color:#241505;box-shadow:0 8px 26px rgba(255,160,90,.28)}
+  .ghost{background:var(--card);color:var(--txt);border:1px solid var(--line)}
+  .hint{font-size:13px;color:var(--sub);margin:0 0 44px}
+  .hint b{color:var(--warm);font-weight:600}
+  .shot{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;margin:0 0 42px}
+  .shot img{display:block;width:100%;height:auto}
+  .shot .cap{padding:16px 20px;font-size:14px;color:var(--sub)}
+  .shot .cap b{color:var(--txt)}
+  h2{font-size:clamp(21px,3.2vw,28px);margin:0 0 20px;font-weight:750}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px;margin-bottom:44px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 22px}
+  .card .n{color:var(--warm);font-size:13px;font-weight:700;letter-spacing:.1em}
+  .card h3{margin:6px 0 8px;font-size:17px}
+  .card p{margin:0;font-size:14px;color:var(--sub)}
+  .steps{counter-reset:s;list-style:none;padding:0;margin:0 0 44px}
+  .steps li{counter-increment:s;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px 16px 62px;position:relative;margin-bottom:10px;font-size:15px}
+  .steps li::before{content:counter(s);position:absolute;left:20px;top:15px;width:28px;height:28px;border-radius:50%;background:rgba(255,192,122,.16);color:var(--warm);display:grid;place-items:center;font-weight:800;font-size:14px}
+  .facts{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 32px}
+  .facts span{font-size:12px;color:var(--sub);border:1px solid var(--line);border-radius:999px;padding:5px 12px;background:var(--card)}
+  footer{border-top:1px solid var(--line);padding-top:22px;font-size:13px;color:var(--sub)}
+  footer a{color:var(--blue)}
+  @media(max-width:600px){.wrap{padding:36px 16px 56px}}
+</style>
+</head>
+<body>
+<div class="stars"></div><div class="mountain"></div>
+<div class="wrap">
+
+  <p class="kicker">Celeste AI Diary Companion · 开源项目</p>
+  <h1>写日记有人陪，<br><em>想分享再发成博客。</em></h1>
+  <p class="lead">一个以《蔚蓝》(Celeste) 为主题的 AI 日记伴侣：写下今天发生的事，Madeline 会陪你聊、给你回信；日记里想给人看的部分，可以整理成一篇公开博客。不是 Demo 截图，是真的能打开来用。</p>
+
+  <div class="btns">
+    <a class="btn primary" href="https://instapix.icu">▶ 在线体验</a>
+    <a class="btn ghost" href="https://www.bilibili.com/video/BV13QYT64EDX/">3 分钟演示视频</a>
+    <a class="btn ghost" href="https://github.com/melinhades/Celeste-AI-Diary-Companion-Blog">GitHub 源码</a>
+  </div>
+  <p class="hint"><b>第一次打开：</b>先注册 / 登录，再进「日记」页。线上跑在免费套餐上，首次加载可能慢几秒，等一下就好。</p>
+
+  <div class="shot">
+    <img src="promo/hero.jpg" alt="博客首页：深色卡片式文章列表、分类筛选与标签云">
+    <div class="cap"><b>公开博客</b> — 日记里愿意分享的部分，会变成这里的文章。</div>
+  </div>
+
+  <h2>三个最值得点进去看的地方</h2>
+  <div class="grid">
+    <div class="card"><div class="n">01 / 陪写</div><h3>Madeline 回信</h3><p>写完日记会收到陪伴式反馈、每日明信片和月度回顾；记忆用 RAG 检索，聊久了还接得上之前说过的事。</p></div>
+    <div class="card"><div class="n">02 / 圆桌</div><h3>五个角色吵一架</h3><p>Madeline、Theo、Granny、Badeline、Oshiro 就你给的话题辩论到出共识，SSE 流式输出，断线能续读。</p></div>
+    <div class="card"><div class="n">03 / 梦境</div><h3>镜子里是 Badeline</h3><p>打碎镜子召唤另一个自己，15 种情绪立绘；还有金羽毛呼吸小游戏、BerryOS 桌面和雪夜电话亭。</p></div>
+  </div>
+
+  <div class="shot">
+    <img src="promo/roundtable.jpg" alt="AI 圆桌页面：五个角色立绘与流式对话">
+    <div class="cap"><b>AI 圆桌</b> — 多角色流式辩论，不是一次性吐一大段。</div>
+  </div>
+  <div class="shot">
+    <img src="promo/diary.jpg" alt="日记页：明信片式日记与 Celeste 对话框">
+    <div class="cap"><b>日记本</b> — 过去的日记以贴了邮票的明信片形式寄回来。</div>
+  </div>
+  <div class="shot">
+    <img src="promo/cafe.jpg" alt="网咖页面">
+    <div class="cap"><b>藏在站里的彩蛋</b> — 网咖、桌面、唱歌机，都是能点的。</div>
+  </div>
+
+  <h2>30 秒走一遍</h2>
+  <ol class="steps">
+    <li>打开 <a href="https://instapix.icu" style="color:var(--blue)">instapix.icu</a>，注册并登录。</li>
+    <li>进「日记」写两句话，等 Madeline 回信。</li>
+    <li>愿意分享的话，把整理好的内容发到公开博客；再顺手去「AI 圆桌」丢一个话题。</li>
+  </ol>
+
+  <div class="facts">
+    <span>Java 17</span><span>Spring Boot 3.2.6</span><span>Vue 3（无构建前端）</span><span>MySQL / TiDB Cloud</span><span>Redis</span><span>MyBatis-Plus</span><span>RAG：MySQL 向量 / Milvus 可切</span><span>SSE 断流续读</span><span>Cloudflare Pages + Render</span>
+  </div>
+
+  <footer>
+    <p>非官方、非商用同人学习项目。《蔚蓝》(Celeste) 及角色版权归 Extremely OK Games 所有，本项目与其无关联、未获授权。如权利方要求下架将立即处理。</p>
+    <p>仓库：<a href="https://github.com/melinhades/Celeste-AI-Diary-Companion-Blog">melinhades/Celeste-AI-Diary-Companion-Blog</a> · 线上：<a href="https://instapix.icu">instapix.icu</a> · 演示：<a href="https://www.bilibili.com/video/BV13QYT64EDX/">Bilibili BV13QYT64EDX</a></p>
+  </footer>
+</div>
+</body>
+</html>

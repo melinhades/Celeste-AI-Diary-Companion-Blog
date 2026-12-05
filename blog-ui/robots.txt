@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://instapix.icu/sitemap.xml

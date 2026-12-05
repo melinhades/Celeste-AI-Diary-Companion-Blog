@@ -14,6 +14,10 @@
 <img src="assets/readme/tech-stack-celeste.webp" width="760" alt="Tech Stack: Java 17 · Spring Boot 3.2.6 · Vue 3 · Redis · MyBatis-Plus">
 </div>
 
+<p align="center"><b>A Celeste-inspired AI diary companion &amp; blog</b> — write privately with Madeline, then publish only the parts you want to share.<br>
+<a href="https://instapix.icu">Live demo</a> · <a href="https://www.bilibili.com/video/BV13QYT64EDX/">3-min demo video</a> · <a href="https://github.com/melinhades/Celeste-AI-Diary-Companion-Blog">Source</a> · <a href="blog-ui/promo.html">中文介绍页</a><br>
+Java 17 · Spring Boot 3.2.6 · Vue 3 · Redis · MyBatis-Plus · RAG (MySQL / Milvus) · SSE</p>
+
 ---
 
 ## 🌐 Quick Links
