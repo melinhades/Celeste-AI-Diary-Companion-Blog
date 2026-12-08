@@ -7,10 +7,10 @@ WebAssetVersionTest 会在 verify 阶段拦下「缺版本号 / 同资源多版�
 但只报错不修；这个脚本负责「一步改对」。
 
 用法（在仓库根目录执行）：
-    python scripts/bump-asset-version.py js/diary.js
-    python scripts/bump-asset-version.py js/diary.js css/diary.css
-    python scripts/bump-asset-version.py --dry-run js/diary.js
-    python scripts/bump-asset-version.py --check          # 只体检不改
+    python tools/bump-asset-version.py js/diary.js
+    python tools/bump-asset-version.py js/diary.js css/diary.css
+    python tools/bump-asset-version.py --dry-run js/diary.js
+    python tools/bump-asset-version.py --check          # 只体检不改
 
 版本号格式沿用项目惯例 YYYYMMDD + 小写字母；同一天重复 bump 自动进位
 (a -> b -> ... -> z -> a2)，避免撞上旧版本导致浏览器复用缓存。

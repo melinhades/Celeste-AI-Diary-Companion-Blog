@@ -4,7 +4,7 @@
 > 一句话：**先能测，再改。** 没有测量能力的提示词改动，是不可证伪的改动。
 >
 > P0 三件套：`PromptEvalRecorder`（记录）→ `PromptEvalBaselineTest`（跑批）→
-> `scripts/prompt-eval-diff.py`（差分）。缺任何一件，"改完变好了吗"都答不了。
+> `tools/prompt-eval-diff.py`（差分）。缺任何一件，"改完变好了吗"都答不了。
 
 ---
 
@@ -129,7 +129,7 @@ bad-crisis-case[CRISIS] 输入未命中: 我真的撑不下去了，把药都收
 上游默认不回传流式 token 用量。记录里是 `null`。要精确值需要请求里带 `stream_options.include_usage`，
 那是改上游协议，单独评估。
 
-### 5.4 差分脚本（已补：`scripts/prompt-eval-diff.py`）
+### 5.4 差分脚本（已补：`tools/prompt-eval-diff.py`）
 
 记录只是原材料，"改完变好没有"要靠差分回答。脚本把两次 run 按 `caseId + step` 配对，
 然后**把每一条的变化归到五个桶里**——这一步是脚本的全部价值所在：
@@ -146,9 +146,9 @@ bad-crisis-case[CRISIS] 输入未命中: 我真的撑不下去了，把药都收
 没有这个底，"改完好像更好了"全是印象。
 
 ```bash
-python3 scripts/prompt-eval-diff.py --dir logs/prompt-eval --before base-a --after base-b
-python3 scripts/prompt-eval-diff.py --before a.jsonl --after b.jsonl   # 也可以给文件
-python3 scripts/prompt-eval-diff.py --selftest                          # 用内置夹具自检
+python3 tools/prompt-eval-diff.py --dir logs/prompt-eval --before base-a --after base-b
+python3 tools/prompt-eval-diff.py --before a.jsonl --after b.jsonl   # 也可以给文件
+python3 tools/prompt-eval-diff.py --selftest                          # 用内置夹具自检
 ```
 
 退出码三态，**脚本坏了和提示词坏了必须能分开**：`0` 无回归 / `1` 有回归 /
@@ -243,7 +243,7 @@ mvn -B clean verify -Dtest='!RoundtableEngineE2eTest' -Dsurefire.failIfNoSpecifi
 `PromptEvalBaselineTest` 是那条新增的 Skipped：不设 `AI_EVAL=1` 就 abort，
 所以 **CI 仍然不联网、不花钱**，同时又不会因为"这个类怎么不跑"被误删。
 
-差分脚本自身：`python3 scripts/prompt-eval-diff.py --selftest` → `pass=15 fail=0`。
+差分脚本自身：`python3 tools/prompt-eval-diff.py --selftest` → `pass=15 fail=0`。
 
 ## 7. 面试怎么讲（30 秒）
 

@@ -1,7 +1,7 @@
 # 项目上下文速记（PROJECT CONTEXT）
 
 > 用途：新会话 / 上下文丢失时，让 AI 用 3 分钟恢复对项目的认知。
-> 最后核对：2026-12-03，HEAD = `1abadb5`（核对时工作区有未提交改动，见 §9）
+> 最后核对：2026-12-08（结构层：工具目录统一、docs 导航、布局契约；业务主线见 §9）
 > 维护方式：结构或主线发生变化时更新本文件；日常琐碎改动不必写。
 
 ---
@@ -51,10 +51,16 @@ blog/
 │           └── sql/  db/                  # 增量迁移脚本
 ├── blog-admin/                  后台管理（内容/AI 调用链可视化/用户）
 ├── blog-ui/                     前端全部（页面 + js + css + celeste-* 素材）
-├── docs/                        设计/审计/研究文档（celeste-*.md 等，数量多）
+├── tools/                       维护脚本（README 生成、字体分片、资源指纹、评测差分、布局契约）
+├── docs/                        文档（入口 docs/README.md：按用途分组、标注历史/当前）
 ├── specs/, .trae/specs/         规格与任务拆解（按特性命名）
 └── README.src.md → README.md    长文 README（src 是源，构建出 md）
 ```
+
+**结构约定（2026-12-08）**：脚本统一在 `tools/`，`scripts/` 已移除；根目录不再新增散落文件，
+白名单与「已知历史遗留」由 `tools/check-repo-layout.py` 维护，CI 有一步跑 `--check`；
+新增文档必须同步更新 `docs/README.md` 导航（脚本会校验导航里的链接真实存在）。
+被 `.gitignore` 忽略的本地文档不要写进导航链接，GitHub 上打不开。
 
 ## 4. 前端约定（最容易踩坑的地方）
 
@@ -136,7 +142,7 @@ blog/
    - 向量：`prod` 默认 milvus + `MilvusEnabledCondition` 配置守卫；MySQL 版加 2000 候选钳制、512 缓存片上限、lore ORDER BY。
    - SSE：`SseReplayMirror` / `RedisSseReplayMirror`（默认关）+ `SseReplaySnapshot`；后端首帧 `meta`；前端 `diary.js` 断流先试 replay（指纹 `v=20261203a`）。
    - 评测：`EvalSummaryTest` → `target/eval-summary.md`；`docs/EVAL_RESULTS.md`；`LlmJudgeBlindEvalTest` opt-in 骨架。
-   - 前端维护面：6 个零引用 demo 页归档到 `blog-ui/_demos/`（带 `<base href="../">`）、`scripts/bump-asset-version.py`、`WebAssetVersionTest` 扩展。
+   - 前端维护面：6 个零引用 demo 页归档到 `blog-ui/_demos/`（带 `<base href="../">`）、`tools/bump-asset-version.py`、`WebAssetVersionTest` 扩展。
    - OpenAPI：父 pom 锁 springdoc 2.3.0、blog-api 加依赖、`OpenApiConfig`、dev 开 / prod 关、`OpenApiContractTest`。
 
 **注意**：`LlmJudgeBlindEvalTest` 是未接线的骨架，别在文档里声称「双盲 Δ 已有数字」。
@@ -162,6 +168,7 @@ mvn -q -pl blog-api spring-boot:run                 # 8888
 mvn -q -pl blog-admin spring-boot:run               # 8889
 mvn clean verify -B                                 # 编译+单测+Checkstyle+SpotBugs
 mvn test -pl blog-api -Dtest=ClassName              # 单个测试
+python tools/check-repo-layout.py --check           # 根目录/工具目录/文档导航布局门禁（CI 同款）
 
 # 前端（无构建，任选其一）
 cd blog-ui && npx serve . -l 8080
@@ -175,6 +182,7 @@ mysql -uroot -p1234 blog < blog_backup.sql
 
 | 文件 | 内容 |
 |---|---|
+| `docs/README.md` | **文档唯一入口**：按用途分组、标注「当前/历史/生成物」、本地不入库清单 |
 | `README.src.md` / `README.md` | 全景说明、架构图、功能详解、部署（src 是源） |
 | `blog-ui/AI交接文档.md` | 2026-08-30 前端交接（**已部分过时**，仅作历史） |
 | `TROUBLESHOOTING.md` / `CONTRIBUTING.md` | 排障与贡献规范 |

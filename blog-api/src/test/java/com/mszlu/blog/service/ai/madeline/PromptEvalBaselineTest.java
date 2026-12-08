@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * <p><b>它补的是哪块缺口</b>：{@code AgentEvalSetTest} 验的是规则分支（离线、确定），
  * 但它验不了"模型拿到这条提示词会不会照格式输出"。这一段只有真调一次模型才知道，
  * 而且只有跑<b>两遍</b>才知道哪些差异是模型自带的抖动、哪些是提示词改出来的。
- * 两次 run 的 jsonl 交给 {@code scripts/prompt-eval-diff.py} 做逐例差分。
+ * 两次 run 的 jsonl 交给 {@code tools/prompt-eval-diff.py} 做逐例差分。
  *
  * <p><b>判分为什么不用生产解析器</b>：这里的判分对象是"模型有没有遵守提示词里写的输出协议"
  * （只输出 JSON、action 只能是 tool/reply、mood 在白名单内），不是"生产解析器够不够宽容"。

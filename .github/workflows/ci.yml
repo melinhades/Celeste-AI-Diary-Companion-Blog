@@ -12,6 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 结构门禁：根目录白名单、工具目录统一、docs 导航链接有效性。
+      # 不依赖 JDK，放在最前面能最快反馈「文件放错地方」。
+      - name: Repo layout contract
+        run: python3 tools/check-repo-layout.py --check
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -20,7 +25,8 @@ jobs:
           cache: maven
 
       # 与本地门禁同一条命令：编译 + 单测 + Checkstyle + SpotBugs。
-      # RoundtableEngineE2eTest 依赖外部 AI 服务，CI 永远跳过（与本地约定一致）；
+      # 圆桌 E2E 在 CI 固定排除（既有约定）；它们使用脚本化 AiClient，
+      # 不依赖外部 AI 服务——旧注释里的「依赖外部 AI」是过时的说法。
       # blog-admin 无测试，需 failIfNoSpecifiedTests=false 防止 -Dtest 过滤报错。
       - name: mvn clean verify
         run: mvn -B clean verify "-Dtest=!RoundtableEngineE2eTest" "-Dsurefire.failIfNoSpecifiedTests=false"

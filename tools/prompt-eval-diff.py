@@ -22,13 +22,13 @@ PromptEvalRecorder 会为每次模型调用写一行 JSONL，但一行 JSONL 本
 用法
 ----
     # 两次运行都在同一个目录（PromptEvalRecorder 的输出目录）
-    python3 scripts/prompt-eval-diff.py --dir logs/prompt-eval --before before --after after
+    python3 tools/prompt-eval-diff.py --dir logs/prompt-eval --before before --after after
 
     # 也可以直接给两个文件
-    python3 scripts/prompt-eval-diff.py --before a.jsonl --after b.jsonl
+    python3 tools/prompt-eval-diff.py --before a.jsonl --after b.jsonl
 
     # 自检：用内置夹具验证判定逻辑本身没坏
-    python3 scripts/prompt-eval-diff.py --selftest
+    python3 tools/prompt-eval-diff.py --selftest
 
 退出码：0 = 无回归；1 = 发现回归（OK→非 OK，或协议合格→不合格）；2 = 输入有问题
 （脚本坏了和提示词坏了必须能分开，否则 CI 上分不清该修哪儿）。

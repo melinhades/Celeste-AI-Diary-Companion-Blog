@@ -1135,9 +1135,9 @@ git push origin feature/your-feature-name
 
 ```bash
 # Frontend has no build step: after editing js/css, refresh the ?v= fingerprint
-python scripts/bump-asset-version.py js/diary.js css/diary.css
-python scripts/bump-asset-version.py --check        # verify all pages share one version
-python scripts/bump-asset-version.py --dry-run js/diary.js
+python tools/bump-asset-version.py js/diary.js css/diary.css
+python tools/bump-asset-version.py --check        # verify all pages share one version
+python tools/bump-asset-version.py --dry-run js/diary.js
 
 # Offline eval report (also runs in every `mvn test`)
 mvn -pl blog-api -Dtest=EvalSummaryTest -Dsurefire.failIfNoSpecifiedTests=false test

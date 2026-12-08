@@ -290,7 +290,7 @@ class ContextBudget {
 |---|---|
 | 每次 LLM 调用落一行 JSONL（指纹/用例/步序/真实 token） | `PromptEvalRecorder` |
 | 真实模型跑批，默认不联网 | `PromptEvalBaselineTest`（`AI_EVAL=1` 才跑） |
-| 两次 run 逐例差分，五桶归类 + 噪声底 | `scripts/prompt-eval-diff.py` |
+| 两次 run 逐例差分，五桶归类 + 噪声底 | `tools/prompt-eval-diff.py` |
 | 实测基线 3 次 run | 见 `docs/prompt评测.md` §5.5 |
 
 实测得到的一条硬约束，会反过来影响后面所有改动的验收方式：
