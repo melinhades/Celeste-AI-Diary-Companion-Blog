@@ -143,9 +143,6 @@ def desktop_review(browser, before=False):
     page.wait_for_timeout(900)
     page.locator("#contentInput").fill("今天终于完成了困扰我很久的项目。晚上散步时看见了山顶的星星。")
     page.wait_for_timeout(900)
-    if not before:
-        page.locator("#writingFocus").click()
-        assert page.locator("body").evaluate("el=>el.classList.contains('writing-focus')")
     if os.environ.get("DIARY_TURN_SCREENSHOTS"):
         OUT.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(OUT / ("desk-before.png" if before else "desk-after.png")))
@@ -161,8 +158,6 @@ def desktop_review(browser, before=False):
         page.wait_for_timeout(400)
         assert body.evaluate("el=>document.activeElement===el")
         assert "完成了" in body.input_value()
-        page.keyboard.press("Escape")
-        assert not page.locator("body").evaluate("el=>el.classList.contains('writing-focus')")
         dots = page.locator("#bookDots > span")
         dots.nth(1).focus()
         page.keyboard.press("ArrowRight")

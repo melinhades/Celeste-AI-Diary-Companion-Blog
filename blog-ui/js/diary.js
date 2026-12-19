@@ -23,7 +23,6 @@
     const pageEls = [];
     const pageNames = ['封面', '日记', '目标与回忆', '给自己的话'];
     const writingBar = document.getElementById('writingBar');
-    const focusButton = document.getElementById('writingFocus');
     const lastField = new Map();
     const desktop = matchMedia('(min-width: 900px)');
     let bookCur = 0, bookBusy = false;
@@ -286,13 +285,6 @@
     const restingBack = reverseSheet();
     const movingBack = reverseSheet();
 
-    function setWritingFocus(enabled) {
-        document.body.classList.toggle('writing-focus', enabled);
-        focusButton.setAttribute('aria-pressed', String(enabled));
-        focusButton.textContent = enabled ? '退出专注 · Esc' : '专注写作';
-        document.getElementById('writingHint').textContent = enabled
-            ? '已收起气泡，AI 陪写仍开启' : 'Alt + ← → 翻页';
-    }
     function focusField(idx) {
         const field = lastField.get(idx) || pageEls[idx].querySelector('textarea,input') || dotsBox.children[idx];
         field.focus({preventScroll: true});
@@ -300,14 +292,6 @@
     bookEl.addEventListener('focusin', e => {
         if (e.target.matches('input,textarea')) lastField.set(bookCur, e.target);
     });
-    focusButton.addEventListener('click', () => {
-        if (bookBusy || !bookCur) return;
-        const enabled = !document.body.classList.contains('writing-focus');
-        if (enabled && chatOpen) toggleChat(false);
-        setWritingFocus(enabled);
-        focusField(bookCur);
-    });
-    desktop.addEventListener('change', () => setWritingFocus(false));
     dotsBox.addEventListener('keydown', e => {
         if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
         if (e.target.matches('span') && ['Enter', ' '].includes(e.key)) {
@@ -345,7 +329,6 @@
         dotsBox.children[idx].setAttribute('aria-current', 'page');
         dotsBox.children[idx].classList.add('on');
         writingBar.hidden = !idx;
-        if (!idx) setWritingFocus(false);
         document.getElementById('writingPage').textContent = pageNames[idx] + '  ·  ' + idx + ' / ' + (pageEls.length - 1);
 
         // 底页始终撑住书高。只缩放真实纸面，不复制输入框或文字镜像。
@@ -2684,10 +2667,6 @@ function inferReplyEmotion(text) {
 
     // v1 扩展：ESC 键中断当前流式生成（Madeline 正在说话时按）
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && document.body.classList.contains('writing-focus')) {
-            if (!e.isComposing && !e.repeat) setWritingFocus(false);
-            return;
-        }
         if (e.key === 'Escape' && companionState.isAiPending) {
             const token = localStorage.getItem('token');
             apiFetch('/diary/companion/stream', {
