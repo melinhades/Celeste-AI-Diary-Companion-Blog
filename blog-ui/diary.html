@@ -15,6 +15,7 @@
     <link rel="stylesheet" href="css/text-fx.css?v=20261128b">
     <link rel="stylesheet" href="css/diary-inline.css?v=20261201a">
     <link rel="stylesheet" href="css/badeline-panel.css?v=20261128b">
+    <link rel="stylesheet" href="css/diary-companion.css?v=1">
     
 
     <script src="js/perf-boot.js?v=20261128a"></script>
@@ -89,11 +90,12 @@
                     <img id="chatAvatar" src="celeste-portraits/madeline/normal00.png" alt="Madeline" loading="lazy" decoding="async">
                 </div>
                 <span class="chat-title">Madeline</span>
-                <button class="close-btn" id="closeChatBtn">✕</button>
+                <button class="close-btn" id="closeChatBtn" aria-label="关闭对话">✕</button>
             </div>
-            <label class="reply-preference">本机陪写
-                <select id="companionPreference" disabled>
-                    <option value="default">恢复默认</option>
+            <label class="reply-preference">
+                <span>本机陪写</span>
+                <select id="companionPreference" aria-label="本机陪写方式" aria-describedby="preferenceStatus" disabled>
+                    <option value="default">默认陪写</option>
                     <option value="listen_today">今天只想被听见</option>
                     <option value="short_today">今天简短些</option>
                     <option value="listen_always">以后都先听我说</option>
@@ -102,8 +104,8 @@
             </label>
             <div class="chat-messages" id="chatMessages"></div>
             <div class="chat-input">
-                <input type="text" id="chatInput" placeholder="跟 Madeline 说点什么...">
-                <button id="chatSendBtn">Send</button>
+                <input type="text" id="chatInput" aria-label="给 Madeline 的消息" placeholder="跟 Madeline 说点什么…">
+                <button id="chatSendBtn">发送</button>
             </div>
         </div>
     </div>

@@ -1,0 +1,119 @@
+/* Scoped to the diary's paper card. The shared blog chat retains its own theme. */
+/* Keep collectible seeds (layer 99998) behind the open conversation. */
+#madeline-wrapper:has(#madeline-chat-dialog.show) {z-index: 99999}
+#madeline-chat-dialog {
+    --ink: #422f42;
+    --berry: #853a56;
+    --rule: rgba(114, 60, 75, .22);
+    --inset: clamp(22px, 3vw, 32px);
+    border-radius: 12px 18px 14px 9px;
+    box-shadow: 0 12px 34px #20183542, 0 3px 0 #462c47;
+    color: var(--ink);
+    font-family: "Microsoft YaHei", sans-serif;
+    background-color: #fbf0df;
+}
+#madeline-chat-dialog .chat-header {
+    padding: 14px 16px 10px var(--inset);
+    border-color: var(--rule);
+}
+#madeline-chat-dialog .chat-title {color: var(--ink); letter-spacing: .5px}
+#madeline-chat-dialog #chat-madeline-avatar-wrap {
+    height: 38px; width: 38px;
+    border: 2px solid #fff8eb;
+    box-shadow: 0 0 0 2px var(--berry);
+    background: #5a4059;
+}
+#madeline-chat-dialog .close-btn {
+    color: var(--berry); height: 34px; width: 34px;
+    border-radius: 50%; font-size: 17px;
+}
+#madeline-chat-dialog .reply-preference {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    margin: 12px 18px 0 var(--inset);
+    padding: 5px 6px 5px 10px;
+    gap: 0 10px;
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    background: #edd4c688;
+    color: var(--ink);
+}
+.reply-preference span {
+    padding-left: 30px;
+    background: url('../Atlases/Gui/menu/journal.png') left center / 25px auto no-repeat;
+    line-height: 32px;
+    font-weight: bold;
+}
+.reply-preference select {
+    appearance: none;
+    width: 100%; min-width: 0;
+    padding: 8px 30px 8px 10px;
+    color: var(--berry);
+    background: #fffaf1;
+    border: 1px solid var(--rule);
+    font: 600 14px/1.4 "Microsoft YaHei", sans-serif;
+    cursor: pointer;
+}
+.reply-preference::after {
+    content: "";
+    grid-area: 1/2;
+    justify-self: end;
+    width: 14px; height: 10px;
+    margin-right: 10px;
+    pointer-events: none;
+    background: url('../Atlases/Gui/downarrow.png') center/contain no-repeat;
+    filter: brightness(.36);
+}
+.reply-preference select {grid-area: 1/2}
+#preferenceStatus:not(:empty) {grid-column: 1/-1; text-align: right; padding: 3px 8px 0; font-size: 12px}
+#madeline-chat-dialog .chat-messages {padding: 16px 16px 12px var(--inset)}
+#madeline-chat-dialog .madeline-row:has(.reply-feedback) {
+    display: grid !important;
+    grid-template-columns: 30px minmax(0,1fr);
+    gap: 6px 10px;
+    max-width: 100%;
+}
+#madeline-chat-dialog .msg-bubble {box-sizing: border-box; font-size: 15px; line-height: 1.75}
+#madeline-chat-dialog .madeline-row .msg-bubble {padding: 0; color: var(--ink); max-width: 100%}
+#madeline-chat-dialog .msg-avatar-wrap {border-color: var(--berry); background: #5a4059}
+#madeline-chat-dialog .reply-feedback {
+    grid-column: 2; padding: 0; gap: 6px; margin-top: 4px;
+}
+.reply-feedback button {
+    font: 13px/1.4 "Microsoft YaHei", sans-serif;
+    border: 1px solid var(--rule);
+    background: #fffaf199;
+    color: var(--berry);
+    min-height: 34px; min-width: 38px;
+    border-radius: 18px;
+    padding: 5px 10px;
+}
+.reply-feedback button[aria-pressed=true] {
+    outline: none;
+    background: #f4d8df;
+    border-color: var(--berry);
+    box-shadow: inset 0 -2px var(--berry);
+}
+#madeline-chat-dialog .chat-input {
+    border: 0; border-top: 1px dashed var(--rule);
+    padding: 12px 16px 15px var(--inset);
+    background: #f2dfce88;
+}
+#madeline-chat-dialog .chat-input input {
+    min-width: 0; padding: 10px;
+    border-color: var(--rule); background: #fffaf1;
+    border-radius: 9px; font: 16px/1.4 "Microsoft YaHei", sans-serif;
+}
+#madeline-chat-dialog .chat-input input::placeholder {color:#826973}
+#madeline-chat-dialog .chat-input button {
+    background: var(--berry); color: #fffaf1; font: bold 15px "Microsoft YaHei", sans-serif;
+    border-radius: 9px; box-shadow: inset 0 -3px #57263d;
+}
+#madeline-chat-dialog .chat-input button:disabled {opacity:.6}
+#madeline-chat-dialog :is(button,select,input):focus-visible {outline: 2px solid #37639c; outline-offset: 2px}
+#madeline-chat-dialog .close-btn:hover,.reply-feedback button:hover {background-color:#f4d8df}
+@media(max-width:360px) {
+    #madeline-chat-dialog {--inset:16px}
+    #madeline-chat-dialog .reply-preference {margin-right:10px; gap:0 4px}
+    .reply-preference span {padding-left:0; background:none}
+}
