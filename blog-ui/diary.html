@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
         <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Patrick+Hand&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/chat-widget.css?v=20261025a">
-    <link rel="stylesheet" href="css/diary.css?v=20261219a">
+    <link rel="stylesheet" href="css/diary.css?v=20261219b">
     <link rel="stylesheet" href="css/text-fx.css?v=20261128b">
     <link rel="stylesheet" href="css/diary-inline.css?v=20261201a">
     <link rel="stylesheet" href="css/badeline-panel.css?v=20261128b">
@@ -118,8 +118,14 @@
     <div class="editor-wrapper">
         <img src="celeste-gui/journal.png" alt="Journal" style="display:block; margin:0 auto 6px auto; height:72px; filter:drop-shadow(0 0 6px rgba(255,235,59,0.4));" loading="lazy" decoding="async">
         <div id="journalStage">
-            <div id="journalBook"></div>
-            <div class="book-dots" id="bookDots"></div>
+            <div id="journalBook">
+                <div id="writingBar" hidden>
+                    <output id="writingPage"></output>
+                    <span id="writingHint">Alt + ← → 翻页</span>
+                    <button id="writingFocus" type="button" aria-pressed="false" aria-describedby="writingHint">专注写作</button>
+                </div>
+            </div>
+            <div class="book-dots" id="bookDots" role="group" aria-label="日记翻页"></div>
         </div>
     </div>
 
@@ -139,7 +145,7 @@
     <script src="js/lib/png-anim.js?v=20261109b"></script>
     <script src="js/lib/companion-preference.js?v=20261218d"></script>
     <script src="js/lib/diary-draft.js?v=20261218d"></script>
-    <script src="js/diary.js?v=20261219a"></script>
+    <script src="js/diary.js?v=20261219b"></script>
     <script src="js/detect.js?v=20261218a"></script>
     <script src="js/diary-1.js?v=20261015a"></script>
     <script src="js/pptgen.js?v=20261107f"></script>

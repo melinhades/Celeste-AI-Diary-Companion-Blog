@@ -21,6 +21,11 @@
     const bookEl = document.getElementById('journalBook');
     const dotsBox = document.getElementById('bookDots');
     const pageEls = [];
+    const pageNames = ['封面', '日记', '目标与回忆', '给自己的话'];
+    const writingBar = document.getElementById('writingBar');
+    const focusButton = document.getElementById('writingFocus');
+    const lastField = new Map();
+    const desktop = matchMedia('(min-width: 900px)');
     let bookCur = 0, bookBusy = false;
 
     BOOK_PAGES.forEach((p, pi) => {
@@ -50,10 +55,15 @@
         bookEl.appendChild(el);
         pageEls.push(el);
         const d = document.createElement('span');
+        d.tabIndex = 0;
+        d.setAttribute('role', 'button');
+        d.setAttribute('aria-label', pageNames[pi]);
+        d.title = pageNames[pi];
         d.addEventListener('click', () => bookGoto(pi));
         dotsBox.appendChild(d);
     });
     dotsBox.children[0].classList.add('on');
+    dotsBox.children[0].setAttribute('aria-current', 'page');
     const cancelEdit = document.getElementById('cancelDiaryEdit');
     const draft = mountDiaryDraft(bookEl, document.getElementById('draftStatus'), cancelEdit);
     const preference = document.getElementById('companionPreference');
@@ -276,7 +286,51 @@
     const restingBack = reverseSheet();
     const movingBack = reverseSheet();
 
-    function bookGoto(idx) {
+    function setWritingFocus(enabled) {
+        document.body.classList.toggle('writing-focus', enabled);
+        focusButton.setAttribute('aria-pressed', String(enabled));
+        focusButton.textContent = enabled ? '退出专注 · Esc' : '专注写作';
+        document.getElementById('writingHint').textContent = enabled
+            ? '已收起气泡，AI 陪写仍开启' : 'Alt + ← → 翻页';
+    }
+    function focusField(idx) {
+        const field = lastField.get(idx) || pageEls[idx].querySelector('textarea,input') || dotsBox.children[idx];
+        field.focus({preventScroll: true});
+    }
+    bookEl.addEventListener('focusin', e => {
+        if (e.target.matches('input,textarea')) lastField.set(bookCur, e.target);
+    });
+    focusButton.addEventListener('click', () => {
+        if (bookBusy || !bookCur) return;
+        const enabled = !document.body.classList.contains('writing-focus');
+        if (enabled && chatOpen) toggleChat(false);
+        setWritingFocus(enabled);
+        focusField(bookCur);
+    });
+    desktop.addEventListener('change', () => setWritingFocus(false));
+    dotsBox.addEventListener('keydown', e => {
+        if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+        if (e.target.matches('span') && ['Enter', ' '].includes(e.key)) {
+            e.preventDefault();
+            e.target.click();
+        } else if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+            e.preventDefault();
+            const start = e.target.matches('span') ? [...dotsBox.children].indexOf(e.target) : bookCur;
+            const idx = start + (e.key === 'ArrowLeft' ? -1 : 1);
+            if (!bookBusy && pageEls[idx]) {
+                dotsBox.children[idx].focus({preventScroll: true});
+                bookGoto(idx);
+            }
+        }
+    });
+    bookEl.addEventListener('keydown', e => {
+        if (!desktop.matches || !e.altKey || e.isComposing || e.ctrlKey || e.metaKey || e.shiftKey ||
+            !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+        e.preventDefault();
+        bookGoto(bookCur + (e.key === 'ArrowLeft' ? -1 : 1), true);
+    });
+
+    function bookGoto(idx, restoreFocus = false) {
         if (bookBusy || idx === bookCur || idx < 0 || idx >= pageEls.length) return;
         bookBusy = true;
         const from = bookCur;
@@ -286,7 +340,13 @@
         const base = pageEls[Math.max(from, idx)];
         bookCur = idx;
         jpPlay(forward ? 'forward' : 'back');
-        [...dotsBox.children].forEach((d, i) => d.classList.toggle('on', i === idx));
+        dotsBox.children[from].removeAttribute('aria-current');
+        dotsBox.children[from].classList.remove('on');
+        dotsBox.children[idx].setAttribute('aria-current', 'page');
+        dotsBox.children[idx].classList.add('on');
+        writingBar.hidden = !idx;
+        if (!idx) setWritingFocus(false);
+        document.getElementById('writingPage').textContent = pageNames[idx] + '  ·  ' + idx + ' / ' + (pageEls.length - 1);
 
         // 底页始终撑住书高。只缩放真实纸面，不复制输入框或文字镜像。
         restingBack.hidden = faceIndex === 0;
@@ -305,6 +365,7 @@
             if (idx) restingBack.src = BOOK_PAGES[idx - 1].src;
             pageEls[idx].querySelectorAll('textarea,input').forEach(n => n.__tfxRefresh?.());
             bookBusy = false;
+            if (restoreFocus && document.activeElement === document.body) focusField(idx);
         }
         if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
             finish();
@@ -393,7 +454,11 @@
     function updateThemeByEmotion(emotion) {
         emotion = moodLabel(emotion);
         const scene = emotionSceneMap[emotion] || emotion || '默认';
-        document.body.className = 'emotion-' + (sceneClassMap[scene] || 'default');
+        const classes = document.body.classList;
+        for (const name of [...classes]) {
+            if (name.startsWith('emotion-')) classes.remove(name);
+        }
+        classes.add('emotion-' + (sceneClassMap[scene] || 'default'));
         setAvatar(emotion);
         if (warmScenes.includes(scene)) {
             emotionBg.classList.remove('show');
@@ -2619,6 +2684,10 @@ function inferReplyEmotion(text) {
 
     // v1 扩展：ESC 键中断当前流式生成（Madeline 正在说话时按）
     document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && document.body.classList.contains('writing-focus')) {
+            if (!e.isComposing && !e.repeat) setWritingFocus(false);
+            return;
+        }
         if (e.key === 'Escape' && companionState.isAiPending) {
             const token = localStorage.getItem('token');
             apiFetch('/diary/companion/stream', {

@@ -894,6 +894,38 @@ body::before {
 }
 .dot-next:hover { transform:translateX(3px); }
 .dot-next img { width:30px; height:30px; display:block; filter:drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+#writingBar { display:none; }
+.book-dots span:focus-visible, .dot-next:focus-visible {
+    outline:3px solid #573b7d; outline-offset:3px;
+}
+@media (min-width:900px) {
+    #writingBar:not([hidden]) {
+        display:flex; align-items:center; gap:14px;
+        position:absolute; right:10.5%; bottom:calc(100% + 12px);
+        padding:5px 6px 5px 16px; border-radius:12px;
+        background:#241b32f2; color:#fff4df; box-shadow:0 3px 0 #140e20a8;
+        font:14px/1.4 'Microsoft YaHei',sans-serif; white-space:nowrap;
+    }
+    #writingHint {color:#e1d3e9; font-size:12px}
+    #writingFocus {
+        padding:7px 14px 7px 36px; cursor:pointer;
+        border:0; border-radius:8px; color:#552f46;
+        background:#fff1de url('../Atlases/Gui/menu/journal.png') no-repeat 8px center / 22px;
+        font:inherit; font-weight:600;
+    }
+    #writingFocus:hover {background-color:#ffdcbf}
+    #writingFocus:focus-visible {outline:2px solid #90e5ff; outline-offset:2px}
+    #writingFocus[aria-pressed=true] {background-color:#ffdaab}
+    body.writing-focus #journalStage::before {
+        content:''; position:fixed; inset:0; background:rgba(22,15,38,.69); pointer-events:none;
+    }
+    body.writing-focus :is(#gameDialog,#badelineDialog,#madeline-bubble,#pixelMadeline,
+        #pixelMadelineHair,#pixelMadelineSweat,#seedLayer,#bg-snow-front,#bg-snow-back,
+        #shelfBtn,#homePosterBtn,#featherGameBtn) { visibility:hidden !important; }
+    body.writing-focus #companionControls {bottom:auto; top:16px; right:16px}
+    body.writing-focus .draft-controls {left:24px; right:auto; max-width:40vw}
+    body.writing-focus .book-page :is(textarea,input)::placeholder {color:#806c79; -webkit-text-fill-color:#806c79}
+}
 /* ===== 回忆书架 ===== */
 #shelfBtn { position:fixed; bottom:12px; right:16px; z-index:900; width:100px; height:100px; padding:12px; background:transparent; border:none; cursor:pointer; filter:drop-shadow(0 0 6px rgba(140,220,255,.55)) drop-shadow(0 0 14px rgba(140,220,255,.25)); transition:transform .2s; }
 #shelfBtn:hover { transform:scale(1.06); }
