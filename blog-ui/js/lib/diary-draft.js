@@ -6,6 +6,7 @@ window.mountDiaryDraft = function (book, status, cancelEdit) {
     const title = book.querySelector('#titleInput');
     const body = book.querySelector('#contentInput');
     const extras = inputs.filter(el => el !== title && el !== body);
+    let ownerId;
     let key, timer, lastStored = null, editId = null;
     let revision = 0, dirty = false, closed = false;
     let clearedAt = -1;
@@ -63,6 +64,7 @@ window.mountDiaryDraft = function (book, status, cancelEdit) {
                 report('无法确认账号，请联网刷新或重新登录', true);
                 return false;
             }
+            ownerId = id;
             key = 'diaryDraft:v1:' + id;
             lastStored = localStorage.getItem(key);
             if (lastStored !== null) {
@@ -212,5 +214,5 @@ window.mountDiaryDraft = function (book, status, cancelEdit) {
         report(dirty ? '同步失败，本机尚未保存，请复制备份' : '同步失败，草稿已存本机，请重试', true);
     }
 
-    return { ready: restore(), current, text, beginSave, acknowledge, openEntry, failed };
+    return { ready: restore(), owner: () => current() && key ? ownerId : null, current, text, beginSave, acknowledge, openEntry, failed };
 };

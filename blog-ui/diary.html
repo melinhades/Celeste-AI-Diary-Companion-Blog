@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
         <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Patrick+Hand&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/chat-widget.css?v=20261025a">
-    <link rel="stylesheet" href="css/diary.css?v=20261218a">
+    <link rel="stylesheet" href="css/diary.css?v=20261218d">
     <link rel="stylesheet" href="css/text-fx.css?v=20261128b">
     <link rel="stylesheet" href="css/diary-inline.css?v=20261201a">
     <link rel="stylesheet" href="css/badeline-panel.css?v=20261128b">
@@ -91,6 +91,15 @@
                 <span class="chat-title">Madeline</span>
                 <button class="close-btn" id="closeChatBtn">✕</button>
             </div>
+            <label class="reply-preference">本机陪写
+                <select id="companionPreference" disabled>
+                    <option value="default">恢复默认</option>
+                    <option value="listen_today">今天只想被听见</option>
+                    <option value="short_today">今天简短些</option>
+                    <option value="listen_always">以后都先听我说</option>
+                </select>
+                <small id="preferenceStatus" role="status"></small>
+            </label>
             <div class="chat-messages" id="chatMessages"></div>
             <div class="chat-input">
                 <input type="text" id="chatInput" placeholder="跟 Madeline 说点什么...">
@@ -126,8 +135,9 @@
     
 <script src="js/snow-effect.js?v=20261106c"></script><script src="js/snow-bgm.js?v=20261106c"></script>
     <script src="js/lib/png-anim.js?v=20261109b"></script>
-    <script src="js/lib/diary-draft.js?v=20261218b"></script>
-    <script src="js/diary.js?v=20261218c"></script>
+    <script src="js/lib/companion-preference.js?v=20261218d"></script>
+    <script src="js/lib/diary-draft.js?v=20261218d"></script>
+    <script src="js/diary.js?v=20261218d"></script>
     <script src="js/detect.js?v=20261218a"></script>
     <script src="js/diary-1.js?v=20261015a"></script>
     <script src="js/pptgen.js?v=20261107f"></script>

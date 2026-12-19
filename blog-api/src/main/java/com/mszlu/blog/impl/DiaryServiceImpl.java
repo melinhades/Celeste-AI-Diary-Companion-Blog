@@ -967,7 +967,7 @@ public class DiaryServiceImpl implements DiaryService {
                 .append("（读完这篇日记后的自然反应，用 [m:表情] 标记落在句首；觉得不对可以改成别的）\n")
                 .append("- 用户意图：").append(intent).append("\n")
                 .append("- 反应策略参考：")
-                .append(intentStrategy(intent)).append("\n");
+                .append(CompanionPreference.strategy(param.getReplyStyle(), intent, intentStrategy(intent), crisisRisk)).append("\n");
         // 文字侧 LLM 已判定「有具体可接的东西」：这一轮必须开口，禁止沉默
         if (mustSpeak) {
             systemPrompt.append("\n【本轮硬性要求】这段内容里有具体可接的人/事/物或情绪，你必须开口回应，禁止输出 [沉默]。\n");

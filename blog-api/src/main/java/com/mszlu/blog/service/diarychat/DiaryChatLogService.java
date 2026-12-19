@@ -49,7 +49,7 @@ public class DiaryChatLogService {
         }
     }
 
-    public boolean recordFeedback(String userId, String sessionId, long replyId, String feedback) {
-        return logMapper.rateReply(userId, sessionId, replyId, feedback) == 1;
+    public boolean recordFeedback(String userId, String sessionId, long replyId, String feedback, String reason) {
+        return logMapper.rateReply(userId, sessionId, replyId, feedback, reason) == 1;
     }
 }

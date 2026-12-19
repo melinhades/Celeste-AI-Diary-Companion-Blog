@@ -1106,3 +1106,13 @@ body::before {
         font-size: 16px; /* 小于 16px 时 iOS 聚焦会自动放大页面 */
     }
 }
+
+#madeline-chat-dialog .reply-preference {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+    padding: 6px 14px 6px 42px; font-size: 13px; color: #3a2e2a;
+}
+.reply-preference select { padding: 4px; border-radius: 6px; max-width: 100%; }
+.madeline-row:has(.reply-feedback) { flex-wrap: wrap; }
+.reply-feedback { display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 4px; padding-left: 36px; box-sizing: border-box; }
+.reply-feedback button { cursor: pointer; border-radius: 8px; padding: 4px 8px; }
+.reply-feedback button[aria-pressed=true] { outline: 2px solid #7886cb; }

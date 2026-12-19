@@ -24,6 +24,11 @@ jobs:
       - name: Browser script tests (character movement and API routing)
         run: node --test blog-ui/tests/character-movement.test.js blog-ui/tests/api-environment.test.js
 
+      - name: Offline diary preference and feedback replay
+        run: |
+          python3 tools/replay-timelines.py --self-test
+          python3 tools/replay-timelines.py
+
       - name: Madeline segmentation invariants
         run: node blog-ui/tests/madeline-segmentation-invariants.js
 

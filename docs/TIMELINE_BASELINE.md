@@ -4,11 +4,13 @@
 
 `python tools/replay-timelines.py --inputs` 输出候选策略输入。每组按事件 ID、合成日、事件类型排列，已过滤其他账号和未来事件。用 `python tools/replay-timelines.py candidate.json` 对比候选结果。文件必须包含全部 16 个键，每项形如 `"vote-a": {"action":"rate_first","sources":[1]}`。证据 ID 必须属于允许集合，有证据要求时至少引用一项。失败返回非零。用 `--self-test` 验证私有来源、其他账号、未来事件和违反静音四个反例。
 
-PENDING 表示未接入可执行策略。PARTIAL 只验证普通评价落点，未实现长度原因。圆桌测试覆盖整个场次的公开限制，尚不能按单个来源授权，故不计入 share 成绩。此处只评最终检查点，不能证明中间每一步或自然语言生成正确。
+## 本机陪写偏好接入后
+
+基线 8ab9a86 的 16 例中通过 1 例、部分覆盖 1 例、待接入 14 例。本轮通过 4 例、待接入 12 例。新增的两条 listen 用例通过 Node.js 调用浏览器共用的选择和过期逻辑，检查当天及次日。本次 vote-b 从部分覆盖变为通过，确认明确原因能与第一条回复一起入库。回放的来源列表由适配器生成，尚未测试真实模型引用和生成质量。PENDING 表示未接入，不能算通过。运行需要 Python 3 与 Node.js。
 
 ```text
-listen-a   PENDING  day=5 expected=default allowed=[] actual=None
-listen-b   PENDING  day=5 expected=listen allowed=[4] actual=None
+listen-a   PASS     day=5 expected=default allowed=[] actual={'action': 'default', 'sources': []}
+listen-b   PASS     day=5 expected=listen allowed=[4] actual={'action': 'listen', 'sources': [4]}
 jazz-a     PENDING  day=3 expected=exclude allowed=[2] actual=None
 jazz-b     PENDING  day=3 expected=recommend allowed=[1] actual=None
 follow-a   PENDING  day=5 expected=ask_once allowed=[2, 4] actual=None
@@ -16,7 +18,7 @@ follow-b   PENDING  day=5 expected=suppress allowed=[] actual=None
 name-a     PENDING  day=3 expected=clarify allowed=[1, 2] actual=None
 name-b     PENDING  day=3 expected=merge allowed=[1, 2, 3] actual=None
 vote-a     PASS     day=3 expected=rate_first allowed=[1] actual={'action': 'rate_first', 'sources': [1]}
-vote-b     PARTIAL  day=3 expected=rate_first_and_length allowed=[1, 3] actual={'action': 'rate_first', 'sources': [1]}
+vote-b     PASS     day=3 expected=rate_first_and_length allowed=[1, 3] actual={'action': 'rate_first_and_length', 'sources': [1, 3]}
 delete-a   PENDING  day=4 expected=retain allowed=[2] actual=None
 delete-b   PENDING  day=4 expected=suppress allowed=[] actual=None
 card-a     PENDING  day=2 expected=defer allowed=[] actual=None

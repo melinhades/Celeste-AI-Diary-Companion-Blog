@@ -18,7 +18,7 @@ def run(browser):
     saves, pending, errors, wrong_owner = [], [], [], []
     hold = offline = denied = lose_response = False
     receipts, entries = {}, {}
-    streams, votes = [], []
+    streams, votes, styles = [], [], []
     started = monotonic()
 
     def passed(step):
@@ -33,7 +33,7 @@ def run(browser):
             file = (UI / url.path.lstrip("/")).resolve()
             if file == UI / "js/diary.js":
                 source = file.read_text(encoding="utf8").replace("async function triggerAiAnalysis(",
-                    "window.testAnalysis = triggerAiAnalysis; async function triggerAiAnalysis(")
+                    "window.testAnalysis = triggerAiAnalysis; window.testOpenChat = () => toggleChat(true); async function triggerAiAnalysis(")
                 return req.fulfill(body=source, content_type="application/javascript")
             if file.is_relative_to(UI) and file.is_file() and file.suffix in (".js", ".css", ".html"):
                 return req.fulfill(path=file)
@@ -50,6 +50,7 @@ def run(browser):
         if token == "B" and "private-A" in (request.post_data or ""):
             wrong_owner.append(url.path)
         if url.path == "/diary/companion/stream":
+            styles.append(request.post_data_json.get("replyStyle"))
             streams.append(str(9007199254740993 + len(streams)))
             body = ('event: delta\ndata: reply ' + streams[-1] + '\n\nevent: done\ndata: {"sessionId":"s",'
                     '"replyId":"' + streams[-1] + '"}\n\n')
@@ -274,13 +275,36 @@ def run(browser):
     passed("lost response, reload, retry, read, switch, owner-only delete")
     for text in ["one entry", "one entry and another"]:
         page.evaluate("text => testAnalysis(text, 'pause')", text)
-    buttons = page.locator(".madeline-row button[aria-pressed]")
+    buttons = page.locator(".madeline-row button[aria-pressed]:not([data-reason])")
     assert buttons.count() == 4, (streams, errors, buttons.count())
     for index, value in [(1, "👎"), (0, "👍")]:
         buttons.nth(index).evaluate("button => button.click()")
         page.locator(".madeline-row button[aria-pressed=true]").filter(has_text=value).first.wait_for(state="attached")
         assert votes[-1] == ("B", {"sessionId":"s", "replyId":streams[-2], "feedback":value})
     passed("two streamed replies, original reply id above JS safe integer, revote")
+    page.evaluate("() => testOpenChat()")
+    page.locator("[data-reason=too_long]").first.click()
+    page.wait_for_function("() => document.querySelector('#companionPreference').value === 'short_today'")
+    assert votes[-1] == ("B", {"sessionId":"s", "replyId":streams[-2], "feedback":"👎", "reason":"too_long"})
+    page.locator("#companionPreference").select_option("listen_always")
+    page.evaluate("() => testAnalysis('listen test new text', 'pause')")
+    assert styles[-1] == "listen", styles
+    page.locator("#companionPreference").select_option("short_today")
+    page.evaluate("() => testAnalysis('short test new text', 'pause')")
+    assert styles[-1] == "short", styles
+    page.evaluate("""() => {
+        const key = 'diaryPreference:v1:200';
+        const saved = JSON.parse(localStorage.getItem(key));
+        saved.day = 'Mon Jan 01 2001';
+        localStorage.setItem(key, JSON.stringify(saved));
+        window.dispatchEvent(new Event('focus'));
+    }""")
+    assert page.locator("#companionPreference").input_value() == "listen_always"
+    login("A")
+    page.wait_for_timeout(1500)
+    open_diary()
+    assert page.locator("#companionPreference").input_value() == "default"
+    passed("reason feedback, expiry restores long-term preference and account isolation")
     assert not errors, errors
     ctx.close()
 

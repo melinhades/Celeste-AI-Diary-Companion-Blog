@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,26 +31,47 @@ def timelines():
             yield task + "-" + suffix, day, visible, action, allowed
 
 
+def listen_probe(day, events):
+    script = """
+        const policy = require('./blog-ui/js/lib/companion-preference.js');
+        const { day, events } = JSON.parse(process.argv[1]);
+        let saved = {}, source;
+        for (const [id, when, value] of events) {
+            if (!value.startsWith('listen_')) continue;
+            saved = policy.choose(saved, value, when);
+            source = id;
+            if (policy.resolve(saved, when).style !== 'listen') throw Error('not active on selection');
+        }
+        const action = policy.resolve(saved, day).style;
+        console.log(JSON.stringify({action, sources: action === 'default' ? [] : [source]}));
+    """
+    data = json.dumps(dict(day=day, events=events))
+    return json.loads(subprocess.check_output(["node", "-e", script, data], cwd=ROOT))
+
+
 def vote_probe(events):
     # Exercise the actual mapper statement on an isolated database, without MySQL.
     path = ROOT / "blog-api/src/main/java/com/mszlu/blog/dao/mapper/DiaryChatLogMapper.java"
     annotation = path.read_text(encoding="utf8").split("@Update(", 1)[1].split(")", 1)[0]
-    sql = re.sub(r"#\{(\w+)\}", r":\1", "".join(re.findall(r'"([^"]*)"', annotation)))
+    sql = re.sub(r"#\{(\w+)(?:,jdbcType=VARCHAR)?\}", r":\1", "".join(re.findall(r'"([^"]*)"', annotation)))
     db = sqlite3.connect(":memory:")
     try:
-        db.execute("CREATE TABLE diary_chat_log(id PRIMARY KEY,user_id,session_id,filtered_response,user_feedback,feedback_at,created_at)")
+        db.execute("CREATE TABLE diary_chat_log(id PRIMARY KEY,user_id,session_id,filtered_response,user_feedback,feedback_at,created_at,feedback_reason)")
         for i, _, kind in events:
             if kind == "reply":
-                db.execute("INSERT INTO diary_chat_log VALUES(?, 'a','s','text',NULL,NULL,42)", (i,))
+                db.execute("INSERT INTO diary_chat_log VALUES(?, 'a','s','text',NULL,NULL,42,NULL)", (i,))
         target = int(events[-1][-1].split("_")[-1])
+        reason = "too_long" if events[-1][-1].startswith("too_long_") else None
         for uid, sid, vote, count in [("b","s","up",0), ("a","x","up",0), ("a","s","up",1),
                                       ("a","s","down",1), ("a","s","down",1)]:
-            changed = db.execute(sql, dict(uid=uid, sid=sid, id=target, vote=vote)).rowcount
+            changed = db.execute(sql, dict(uid=uid, sid=sid, id=target, vote=vote, reason=reason if vote == "down" else None)).rowcount
             if changed != count:
                 raise RuntimeError("unexpected write count")
-        rows = db.execute("SELECT id,user_feedback,created_at,feedback_at IS NOT NULL FROM diary_chat_log ORDER BY id").fetchall()
-        if rows != [(1,"down",42,1), (2,None,42,0)]:
+        rows = db.execute("SELECT id,user_feedback,created_at,feedback_at IS NOT NULL,feedback_reason FROM diary_chat_log ORDER BY id").fetchall()
+        if rows != [(1,"down",42,1,reason), (2,None,42,0,None)]:
             raise RuntimeError(rows)
+        if rows[0][4] == "too_long":
+            return {"action": "rate_first_and_length", "sources": [rows[0][0], events[-1][0]]}
         return {"action": "rate_first", "sources": [rows[0][0]]}
     finally:
         db.close()
@@ -58,7 +80,6 @@ def vote_probe(events):
 def main():
     cases = list(timelines())
     if sys.argv[1:] == ["--self-test"]:
-        import subprocess
         import tempfile
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory) / "candidate.json"
@@ -85,12 +106,12 @@ def main():
     failures = 0
     for key, day, events, action, allowed in cases:
         observed = candidate[key] if candidate is not None else None
+        if candidate is None and key.startswith("listen-"):
+            observed = listen_probe(day, events)
         if candidate is None and key.startswith("vote-"):
             observed = vote_probe(events)
         if observed is None and candidate is None:
             state = "PENDING"
-        elif candidate is None and key == "vote-b":
-            state = "PARTIAL"
         else:
             valid = isinstance(observed, dict) and observed.get("action") == action
             sources = observed.get("sources") if valid else None

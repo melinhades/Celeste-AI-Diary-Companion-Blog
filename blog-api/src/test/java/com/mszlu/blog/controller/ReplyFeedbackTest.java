@@ -26,7 +26,7 @@ class ReplyFeedbackTest {
         when(mapper.insert(second)).thenAnswer(call -> { second.setId(12L); return 1; });
         assertEquals(12L, service.writeReply(second));
         String down = "👎", up = "👍";
-        when(mapper.rateReply(eq("a"), eq("s"), eq(11L), anyString())).thenReturn(1);
+        when(mapper.rateReply(eq("a"), eq("s"), eq(11L), anyString(), nullable(String.class))).thenReturn(1);
         SysUser me = new SysUser();
         me.setId("a");
         UserThreadLocal.put(me);
@@ -35,8 +35,11 @@ class ReplyFeedbackTest {
             assertTrue(controller.companionFeedback(vote).isSuccess());
             assertTrue(controller.companionFeedback(vote).isSuccess());
             assertTrue(controller.companionFeedback(Map.of("sessionId", "s", "replyId", "11", "feedback", up)).isSuccess());
-            verify(mapper, times(2)).rateReply("a", "s", 11L, down);
-            verify(mapper).rateReply("a", "s", 11L, up);
+            assertTrue(controller.companionFeedback(Map.of("sessionId", "s", "replyId", "11", "feedback", down, "reason", "too_long")).isSuccess());
+            assertEquals(400, controller.companionFeedback(Map.of("sessionId", "s", "replyId", "11", "feedback", up, "reason", "too_long")).getCode());
+            verify(mapper, times(2)).rateReply("a", "s", 11L, down, null);
+            verify(mapper).rateReply("a", "s", 11L, up, null);
+            verify(mapper).rateReply("a", "s", 11L, down, "too_long");
             assertEquals(400, controller.companionFeedback(Map.of("sessionId", "s", "feedback", up)).getCode());
             assertEquals(400, controller.companionFeedback(Map.of("sessionId", "s", "replyId", "11", "feedback", "bad")).getCode());
             me.setId("b");

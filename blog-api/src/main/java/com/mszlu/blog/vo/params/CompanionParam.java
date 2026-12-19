@@ -11,6 +11,9 @@ public class CompanionParam {
     /** 正在写的日记草稿片段（必填） */
     private String draft;
 
+    /** 仅接收枚举值，未知值沿用默认策略。 */
+    private String replyStyle;
+
     /**
      * 本轮新增、尚未回应过的内容（可选）。
      * 前端会把它单独送过来：已经回应过的段落留在会话记忆里，不重复读、不重复回应。

@@ -153,7 +153,11 @@ public class DiaryController {
                 || !("👍".equals(feedback) || "👎".equals(feedback))) {
             return Result.fail(400, "Invalid feedback");
         }
-        if (!chatLogService.recordFeedback(me.getId(), sessionId, replyId, feedback)) {
+        String reason = body.get("reason");
+        if (reason != null && !("too_long".equals(reason) && "👎".equals(feedback))) {
+            return Result.fail(400, "Invalid feedback reason");
+        }
+        if (!chatLogService.recordFeedback(me.getId(), sessionId, replyId, feedback, reason)) {
             return Result.fail(404, "Reply unavailable");
         }
         return Result.success(null);

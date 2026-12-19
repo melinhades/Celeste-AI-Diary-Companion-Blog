@@ -56,6 +56,50 @@
     dotsBox.children[0].classList.add('on');
     const cancelEdit = document.getElementById('cancelDiaryEdit');
     const draft = mountDiaryDraft(bookEl, document.getElementById('draftStatus'), cancelEdit);
+    const preference = document.getElementById('companionPreference');
+    const preferenceStatus = document.getElementById('preferenceStatus');
+    const preferenceKey = () => 'diaryPreference:v1:' + draft.owner();
+    const localDay = () => new Date().toDateString();
+
+    function readPreference() {
+        if (!draft.owner()) return {};
+        try {
+            return JSON.parse(localStorage.getItem(preferenceKey())) || {};
+        } catch {
+            return {};
+        }
+    }
+
+    function refreshPreference() {
+        const saved = readPreference();
+        const { value, style, temporary: today } = CompanionPreference.resolve(saved, localDay());
+        preference.value = value;
+        preference.disabled = !draft.owner();
+        preferenceStatus.textContent = today ? (saved.listen ? '明天恢复倾听' : '明天恢复默认') : '';
+        return style;
+    }
+
+    function savePreference(value) {
+        if (!draft.owner()) return;
+        try {
+            if (value === 'default') localStorage.removeItem(preferenceKey());
+            else {
+                const saved = CompanionPreference.choose(readPreference(), value, localDay());
+                localStorage.setItem(preferenceKey(), JSON.stringify(saved));
+            }
+            refreshPreference();
+        } catch {
+            refreshPreference();
+            preferenceStatus.textContent = '偏好未保存，请检查本机存储';
+        }
+    }
+    preference.onchange = () => savePreference(preference.value);
+    draft.ready.then(refreshPreference);
+    window.addEventListener('storage', e => {
+        if (e.key === preferenceKey() || e.key === 'token' || !e.key) refreshPreference();
+    });
+    window.addEventListener('focus', refreshPreference);
+    preference.addEventListener('pointerdown', refreshPreference);
     let detectionSnapshot = null;
     window.readCurrentDiaryText = () => draft.current() ? (detectionSnapshot || draft.text()) : '';
     // ===== 日记图案：每写一篇日记多一个，7 个 Celeste 图标按固定顺序 =====
@@ -2174,6 +2218,7 @@ function inferReplyEmotion(text) {
             // v1 扩展：组装会话 + 打字轨迹数据
             const payload = {
                 draft: text,
+                replyStyle: refreshPreference(),
                 // 本轮新增、尚未回应过的部分（旧部分只留在会话记忆里）
                 delta: delta || undefined,
                 sessionId: companionState.sessionId || undefined,
@@ -2664,11 +2709,15 @@ function inferReplyEmotion(text) {
         const status = document.createElement('span');
         status.setAttribute('role', 'status');
         let busy = false;
-        for (const feedback of ['👍', '👎']) {
+        group.className = 'reply-feedback';
+        for (const label of ['👍', '👎', '太长，今天简短些']) {
+            const reason = label === '太长，今天简短些' ? 'too_long' : undefined;
+            const feedback = reason ? '👎' : label;
             const button = document.createElement('button');
             button.type = 'button';
-            button.textContent = feedback;
-            button.setAttribute('aria-label', feedback === '👍' ? '有帮助' : '没帮助');
+            button.textContent = label;
+            if (reason) button.dataset.reason = reason;
+            button.setAttribute('aria-label', reason ? label : feedback === '👍' ? '有帮助' : '没帮助');
             button.setAttribute('aria-pressed', 'false');
             button.onclick = async () => {
                 if (busy || !draft.current() || button.getAttribute('aria-pressed') === 'true') return;
@@ -2678,9 +2727,10 @@ function inferReplyEmotion(text) {
                     const res = await apiFetch('/diary/companion/feedback', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', Authorization: localStorage.getItem('token') },
-                        body: JSON.stringify({ ...reply, feedback })
+                        body: JSON.stringify({ ...reply, feedback, reason })
                     });
                     if (!res.ok || !(await res.json()).success) throw new Error();
+                    if (reason && draft.current()) savePreference('short_today');
                     for (const item of group.querySelectorAll('button')) {
                         item.setAttribute('aria-pressed', String(item === button));
                         item.style.opacity = item === button ? '1' : '.4';
@@ -2694,7 +2744,9 @@ function inferReplyEmotion(text) {
             group.appendChild(button);
         }
         group.appendChild(status);
+        const atBottom = chatMessages.scrollHeight - chatMessages.clientHeight - chatMessages.scrollTop < 24;
         row.appendChild(group);
+        if (atBottom) chatMessages.scrollTop = chatMessages.scrollHeight;
     }
     // ===== 保存特效：帧动画出现在日记本右下角 =====
     const SAVE_FRAMES = [];

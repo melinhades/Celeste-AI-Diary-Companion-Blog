@@ -73,6 +73,7 @@ public class SchemaInitializer implements ApplicationRunner {
 
     /** {表名, 列名, 列定义}；列定义与开发库保持一致，存量行按默认值回填 */
     private static final String[][] EXPECTED_COLUMNS = {
+            {"diary_chat_log", "feedback_reason", "VARCHAR(24) NULL"},
             {"diary_chat_log", "feedback_at", "DATETIME NULL"},
             {"ms_memory", "source_diary_id", "VARCHAR(64) NULL"},
             {"ms_article", "anonymous", "TINYINT NOT NULL DEFAULT 0"},
