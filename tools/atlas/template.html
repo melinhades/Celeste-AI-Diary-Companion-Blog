@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Atlas Explorer · Celeste 素材库</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--line:#304059;--accent:#85e4cf;--soft:#a9bbd5}
+body{margin:0;background:#0c1424;color:#edf3ff;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+header,main,nav{max-width:1640px;margin:auto;padding:0 3vw}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:25px;padding-bottom:22px}
+h1{font-size:23px;margin:0;letter-spacing:1px}h1 span{color:var(--accent);margin-right:12px}
+small,#stats,#count,.muted{color:var(--soft);font-size:13px}
+nav{display:grid;grid-template-columns:minmax(200px,2fr) repeat(3,minmax(120px,1fr)) auto;gap:10px}
+button,input,select{background:#17253c;border:1px solid var(--line);color:inherit;font:inherit;border-radius:8px;min-width:0;padding:8px 12px}
+button,select{cursor:pointer}button:hover,select:hover{border-color:var(--accent)}button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid #ffc475;outline-offset:2px}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(310px,29vw,450px);gap:24px;margin-top:22px;padding-bottom:45px}
+section,aside{min-width:0}.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+#count{margin-right:auto}.bar button{padding:5px 12px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
+.tile{text-align:left;overflow:hidden;padding:0;background:#121e32;border-radius:12px}
+.tile[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.art,#preview{display:grid;place-items:center;background:#1e304a;overflow:hidden;position:relative}
+.art{height:112px}.art img{width:80%;height:80px;object-fit:contain}
+img{image-rendering:pixelated}.tile b,.tile small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 10px}
+.tile b{margin-top:8px}.tile small{margin:2px 0 10px;font-size:12px}
+.tag{position:absolute;top:6px;right:6px;border-radius:5px;padding:1px 6px;font-size:11px;background:#0c1424e0;color:var(--accent)}
+aside{background:#121e32;border:1px solid var(--line);padding:16px;border-radius:14px;align-self:start;position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}
+h2{font-size:17px;margin:0 0 10px;overflow-wrap:anywhere}h3{font-size:14px;margin:17px 0 6px;color:var(--accent)}
+#preview{height:clamp(160px,27vh,300px);border-radius:9px;margin-bottom:12px}
+#preview.check{background:repeating-conic-gradient(#43516b 0 25%,#35415a 0 50%) 0/24px 24px}
+#preview.light{background:#ecebe5}#preview.dark{background:#101322}
+#preview img{width:90%;height:90%;position:absolute;object-fit:contain}
+#path,.links{overflow-wrap:anywhere;font:12px/1.65 Consolas,monospace}
+#copy,#play{background:var(--accent);color:#0b2630;font-weight:700}
+#fps{width:82px;padding:0;accent-color:var(--accent)}
+.links button{margin:2px 3px 2px 0;font-size:12px;text-align:left;max-width:100%;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+@media(max-width:900px){nav{grid-template-columns:1fr 1fr}#search{grid-column:1/-1}main{gap:14px;grid-template-columns:minmax(0,1fr) 290px}}
+@media(max-width:680px){main{display:flex;flex-direction:column}aside{position:static;width:100%;max-height:none;order:-1}#preview{height:150px}#grid{grid-template-columns:repeat(2,minmax(0,1fr))}header{padding-top:15px}nav{gap:6px}h1{font-size:20px}}
+</style>
+<header><h1><span>✦</span>Atlas Explorer <small>／ 本地素材库</small></h1><div id="stats"></div></header>
+<nav aria-label="筛选素材">
+<input type="search" id="search" placeholder="搜索路径、文件名或标签，如 头像" aria-label="搜索">
+<select id="category" aria-label="分类"><option value="">全部目录</option></select>
+<select id="filter" aria-label="筛选"><option value="all">全部素材</option><option value="sequence">候选动画</option><option value="duplicate">重复文件</option><option value="direct">完整路径引用</option><option value="possible">仅前缀匹配</option><option value="none">未发现引用</option><option value="other">非图片</option></select>
+<select id="page" aria-label="页面"><option value="">全部页面</option></select>
+<button id="reset">重置筛选</button>
+</nav>
+<main><section><div class="bar"><span id="count" role="status"></span><button id="prev">上一页</button><button id="next">下一页</button></div><div id="grid"></div></section>
+<aside id="detail">
+<h2 id="title"></h2><div id="preview" class="check"></div>
+<div class="bar"><button id="copy">复制路径</button><button id="bg">切换底色</button><span id="meta" class="muted"></span></div>
+<div id="path"></div>
+<div id="anim"><h3>候选动画</h3><div class="bar"><button id="play">播放</button><input id="fps" type="range" min="1" max="30" value="10" aria-label="帧率"><output id="rate">10 fps</output><span id="frame"></span></div></div>
+<div id="related"></div>
+<h3>引用线索</h3><div id="refs" class="links"></div>
+<p class="muted">前缀匹配仅供排查。页面按 HTML 直连脚本与样式推断，不代表运行时加载。</p>
+</aside></main>
+<script>
+const data = /* DATA */;
+const $ = id => document.getElementById(id);
+const fmt = n => n.toLocaleString('zh-CN');
+const size = n => n < 1024 ? n+' B' : n < 1048576 ? (n/1024).toFixed(1)+' KB' : (n/1048576).toFixed(1)+' MB';
+const url = item => '../../blog-ui/Atlases/'+item.path.split('/').map(encodeURIComponent).join('/');
+const tags = {Portraits:'头像 表情 角色',Journal:'日记 书页 手账',Gui:'界面 按钮 菜单',Gameplay:'游戏 角色 特效',Mountain:'雪山',FileSelect:'存档 卡片 票',Checkpoints:'检查点',Memo:'便签',Farewell:'告别',Overworld:'地图'};
+const categories = new Map(), pages = new Set();
+const pageSets = data.refs.map(groups => groups.map(group => {
+    const set = new Set(group.flatMap(ref => ref[2]));
+    set.forEach(page => pages.add(page));
+    return set;
+}));
+const items = data.items;
+items.forEach((a,id) => {
+    a.id=id;
+    a.folder=a.path.split('/')[0];
+    a.name=a.path.split('/').pop();
+    a.status=data.refs[a.ref][0].length ? 'direct' : data.refs[a.ref][1].length ? 'possible' : 'none';
+    a.text=(a.path+' '+(tags[a.folder]||'')).toLowerCase();
+    categories.set(a.folder,1+(categories.get(a.folder)||0));
+});
+for(const [name,n] of categories) $('category').add(new Option(name+' · '+n,name));
+for(const page of [...pages].sort()) $('page').add(new Option(page,page));
+$('stats').textContent=fmt(items.length)+' 个文件　·　'+size(items.reduce((s,a)=>s+a.bytes,0))+'　·　'+fmt(data.sequence.length)+' 组候选动画　·　'+data.duplicate.length+' 组重复';
+let results=[], index=0, selected, timer, frames=[], cursor=0;
+const limit=36;
+function node(tag,text,cls){
+    const el=document.createElement(tag);
+    if(text!=null) el.textContent=text;
+    if(cls) el.className=cls;
+    return el;
+}
+function picture(a,lazy){
+    if(!a.w) return node('span',a.name.split('.').pop().toUpperCase(),'muted');
+    const img=node('img');
+    if(lazy) img.loading='lazy';
+    img.alt=''; img.src=url(a);
+    return img;
+}
+function render(){
+    $('grid').replaceChildren();
+    $('prev').disabled=index===0;
+    $('next').disabled=(index+1)*limit>=results.length;
+    $('count').textContent=fmt(results.length)+' 项 · '+(results.length ? index+1 : 0)+' / '+Math.ceil(results.length/limit)+' 页';
+    for(const a of results.slice(index*limit,(index+1)*limit)){
+        const btn=node('button',null,'tile'), art=node('div',null,'art');
+        art.append(picture(a,true));
+        const labels=[];
+        if(a.sequence!=null) labels.push('▶ '+data.sequence[a.sequence].length);
+        if(a.duplicate!=null) labels.push('重复');
+        if(labels.length) art.append(node('span',labels.join(' · '),'tag'));
+        btn.append(art,node('b',a.name),node('small',a.folder+' · '+(a.w?a.w+'×'+a.h:size(a.bytes))));
+        btn.title=a.path; btn.dataset.id=a.id;
+        btn.setAttribute('aria-pressed',String(selected===a));
+        btn.onclick=()=>{select(a);if(matchMedia('(max-width:680px)').matches) $('detail').scrollIntoView();};
+        $('grid').append(btn);
+    }
+    if(!results.length) $('grid').append(node('p','没有匹配结果，请调整筛选。'));
+}
+function filter(){
+    const words=$('search').value.toLowerCase().replace(/^atlases\//,'').trim().split(/\s+/);
+    const type=$('filter').value, page=$('page').value, category=$('category').value;
+    results=items.filter(a=>{
+        if((category && a.folder!==category)||!words.every(w=>a.text.includes(w))) return false;
+        let status=a.status;
+        if(page){
+            const [full,partial]=pageSets[a.ref];
+            if(!full.has(page)&&!partial.has(page)) return false;
+            status=full.has(page)?'direct':'possible';
+        }
+        return type==='all'||type===status||(type==='other'&&!a.w)||
+            ((type==='sequence'||type==='duplicate')&&a[type]!=null);
+    });
+    index=0; render(); select(results[0]);
+}
+function stop(){
+    clearInterval(timer); timer=null; $('play').textContent='播放';
+}
+function showFrame(){
+    const a=items[frames[cursor]];
+    $('preview').replaceChildren(picture(a,false));
+    $('frame').textContent=(cursor+1)+' / '+frames.length;
+    $('path').textContent='Atlases/'+a.path;
+    $('title').textContent=a.name;
+    $('meta').textContent=(a.w?a.w+'×'+a.h+' · ':'')+size(a.bytes);
+}
+function select(a){
+    stop(); selected=a;
+    $('detail').hidden=!a;
+    if(!a) return;
+    for(const btn of $('grid').querySelectorAll('button')) btn.setAttribute('aria-pressed',String(+btn.dataset.id===a.id));
+    frames=data.sequence[a.sequence]||[a.id]; cursor=frames.indexOf(a.id);
+    $('anim').hidden=frames.length===1; $('copy').textContent='复制路径';
+    showFrame();
+    const related=$('related'); related.replaceChildren();
+    if(a.duplicate!=null){
+        related.append(node('h3','相同内容 · '+data.duplicate[a.duplicate].length+' 个文件'));
+        const list=node('div',null,'links');
+        for(const id of data.duplicate[a.duplicate]){
+            if(id===a.id) continue;
+            const btn=node('button',items[id].path);
+            btn.onclick=()=>select(items[id]);list.append(btn);
+        }
+        related.append(list);
+    }
+    $('refs').replaceChildren();
+    data.refs[a.ref].forEach((group,i)=>{
+        for(const [file,line,links] of group){
+            $('refs').append(node('div',(i?'前缀':'完整')+' · '+file+':'+line+(links.length?' → '+links.join(', '):'')));
+        }
+    });
+    if(a.status==='none') $('refs').textContent='未发现引用';
+}
+function play(){
+    $('play').textContent='暂停';
+    timer=setInterval(()=>{cursor=(cursor+1)%frames.length;showFrame();},1000/+$('fps').value);
+}
+function pause(){
+    if(timer) select(items[frames[cursor]]);
+}
+$('play').onclick=()=>timer?pause():play();
+$('fps').oninput=()=>{$('rate').textContent=$('fps').value+' fps';if(timer){stop();play();}};
+document.addEventListener('visibilitychange',()=>{if(document.hidden) pause();});
+$('bg').onclick=()=>{
+    const box=$('preview');
+    box.className=({check:'light',light:'dark',dark:'check'})[box.className];
+};
+$('copy').onclick=async()=>{
+    pause();
+    try{await navigator.clipboard.writeText($('path').textContent);$('copy').textContent='已复制';}
+    catch{const r=document.createRange();r.selectNodeContents($('path'));getSelection().removeAllRanges();getSelection().addRange(r);$('copy').textContent='请手动复制';}
+};
+for(const id of ['category','filter','page']) $(id).onchange=filter;
+$('search').oninput=filter;
+$('reset').onclick=()=>{for(const id of ['category','filter','page','search']) $(id).value=id==='filter'?'all':'';filter();};
+for(const id of ['prev','next']) $(id).onclick=()=>{index+=id==='prev'?-1:1;render();select(results[index*limit]);};
+filter();
+</script></html>

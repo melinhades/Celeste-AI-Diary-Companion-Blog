@@ -48,6 +48,7 @@ uploads/
 
 ### Blog-UI Art Assets (keep js/, css/, *.html, *.md) ###
 blog-ui/Atlases/
+tools/atlas/local.html
 blog-ui/bgm/
 blog-ui/celeste-areas/
 blog-ui/celeste-collectables/

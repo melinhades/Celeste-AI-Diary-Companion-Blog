@@ -12,6 +12,7 @@
 |---|---|
 | 新会话或上下文重置 | [项目记忆](PROJECT_CONTEXT.md) —— 快速恢复、任务入口、前后端调用链、验证命令 |
 | 规划后续开发 | [长期路线图与任务交接](LONG_TERM_ROADMAP.md) · [首轮评估与四周计划](ITERATION_PLAN_20261217.md) |
+| 查找素材、预览动画、反查页面引用 | [Atlas Explorer 本地素材浏览器](../tools/atlas/README.md) |
 | 了解项目全貌、功能、部署 | [仓库根 README](../README.md) |
 | 参与开发 / 提交前检查 | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | 部署或排障 | [`CICD说明.md`](CICD说明.md)、[`milvus-deploy.md`](milvus-deploy.md)、[TROUBLESHOOTING.md](../TROUBLESHOOTING.md) |
