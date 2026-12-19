@@ -468,28 +468,10 @@
           }
           setTimeout(begin, 800);
       })();
-    </script>    <script>
-      // API 封装
-      const API_BASE = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
-          ? 'http://localhost:8888'
-          : 'https://api.instapix.icu';
-      const api = (path, method, body, timeout) =>
-          new Promise((resolve, reject) => {
-              const token = localStorage.getItem('token') || '';
-              const ctrl = new AbortController();
-              const timer = setTimeout(() => ctrl.abort(), timeout || 10000);
-              fetch(API_BASE + path, {
-                  method: method || 'GET',
-                  headers: {
-                      'Content-Type': 'application/json',
-                      ...(token ? { Authorization: token } : {})
-                  },
-                  signal: ctrl.signal,
-                  body: body ? JSON.stringify(body) : null
-              }).then(r => r.json()).then(resolve)
-                  .catch(e => resolve({ success: false, msg: '网络错误' }))
-                  .finally(() => clearTimeout(timer));
-          });
+    </script>
+    <script src="js/api.js?v=20261218a"></script>
+    <script>
+      const keyApi = (path, method, body, timeout = 10000) => api(path, method, body, timeout);
 
       // 安装过场
       const TRANSITION_AUDIO = 'transition/';
@@ -827,7 +809,7 @@
                   fetchingModels.value = true;
                   errMsg.value = '';
                   try {
-                      const test = await api('/users/api-key/test', 'POST', { apiKey: k, baseUrl: b }, 35000);
+                      const test = await keyApi('/users/api-key/test', 'POST', { apiKey: k, baseUrl: b }, 35000);
                       if (!test.success) {
                           models.value = [];
                           showErr(test.msg || '连接失败，请检查 Base URL 与 API Key');
@@ -887,11 +869,11 @@
 
                   try {
                       await anim.ready;
-                      const resultPromise = api('/users/api-key/test', 'POST', { apiKey: pendingKey, baseUrl: pendingBaseUrl, model: m }, 35000);
+                      const resultPromise = keyApi('/users/api-key/test', 'POST', { apiKey: pendingKey, baseUrl: pendingBaseUrl, model: m }, 35000);
                       const result = await resultPromise;
                       anim.hold();
                       if (result.success) {
-                          await api('/users/api-key', 'PUT', { apiKey: pendingKey, baseUrl: pendingBaseUrl, model: m });
+                          await keyApi('/users/api-key', 'PUT', { apiKey: pendingKey, baseUrl: pendingBaseUrl, model: m });
                           anim.succeed();
                           // 先等整段测试完成动画彻底播完，再让 Madeline 说话（气泡已抬到黑幕之上，看得见）
                           await anim.done;
@@ -933,7 +915,7 @@
                   if (!token) { showErr('登录态丢失，请重新注册或登录'); saving.value = false; return; }
 
                   try {
-                      const res = await api('/users/api-key', 'PUT', { apiKey: '', baseUrl: '', model: '' });
+                      const res = await keyApi('/users/api-key', 'PUT', { apiKey: '', baseUrl: '', model: '' });
                       saving.value = false;
                       if (res.success) {
                           location.href = 'index.html';
@@ -967,7 +949,7 @@
                   const token = localStorage.getItem('token');
                   if (!token) { location.href = 'login.html'; return; }
                   try {
-                      await api('/users/api-key', 'PUT', { apiKey: '', baseUrl: '', model: '' });
+                      await keyApi('/users/api-key', 'PUT', { apiKey: '', baseUrl: '', model: '' });
                   } finally {
                       saving.value = false;
                       location.href = 'index.html';

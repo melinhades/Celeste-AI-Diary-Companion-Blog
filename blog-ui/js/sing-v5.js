@@ -216,7 +216,7 @@ function cosine(a, b) { let n = 0, x = 0, y = 0; for (let i = 0; i < a.length; i
 // ---------------------------------------------------------------- wow 真唱旋律先验（v4 NOTES 同源）
 const WOW_NOTES = [[0.043,0.128,68],[0.171,0.107,70],[0.32,0.107,73],[0.875,0.363,78],[1.237,0.725,75],[2.005,0.107,69],[2.304,0.149,71],[2.475,0.128,75],[2.816,0.363,76],[3.179,0.405,73],[3.669,0.235,70],[3.904,0.128,69],[4.032,0.107,70],[4.267,0.107,71],[4.395,0.427,73],[4.821,0.256,75],[5.077,0.299,73],[5.376,0.192,71],[5.611,0.277,68],[6.059,0.235,68],[6.336,0.448,75],[6.784,0.469,74],[7.765,0.149,69],[7.915,0.107,70],[8.619,0.384,77],[9.003,0.64,75],[9.984,0.128,71],[10.176,0.192,81],[10.453,0.149,80],[10.667,0.256,73],[10.923,0.256,73],[11.179,0.107,72],[11.285,0.277,70],[11.563,0.149,69],[12.053,0.427,73],[12.48,0.256,75],[12.757,0.171,72],[12.928,0.213,70],[13.141,0.299,69],[13.653,0.192,68],[13.952,0.405,75],[14.357,0.555,73],[15.467,0.107,73],[15.68,0.107,73]];
 const WOW_URL = 'celeste-sounds/wow_so_secret.wav';
-// sounds/ 下实际存在的 8 个情绪池（源工程 dialogue_portrait 0–11 里 madeline 用到的那些）
+// celeste-sounds/madeline/ 下实际存在的 8 个情绪池（源工程 dialogue_portrait 0–11 里 madeline 用到的那些）
 const ALL_POOLS = ['angry', 'deadpan', 'determined', 'distracted', 'sad', 'sadder', 'surprised', 'upset'];
 
 // ---------------------------------------------------------------- 文本单元（复刻 v4 规则）
@@ -368,7 +368,7 @@ function SingV5Engine(ctx, opts) {
 
   let audit = null;
 
-  // ---- 第零部分：库存审计（多池 + 哈希去重 + celeste-sounds 副本核对）
+  // ---- 第零部分：库存审计（多池 + 哈希去重 + 语音哈希清单核对）
   // poolList 缺省用 create 时传的 pools；不存在的编号（如 sadder_mid_A_01）自动跳过。
   async function runAudit(onProgress, poolList) {
     const usePools = (poolList && poolList.length ? poolList.slice() : POOLS);
@@ -376,26 +376,28 @@ function SingV5Engine(ctx, opts) {
     const spec = [];
     for (const p of usePools) for (const g of GROUPS) for (let i = 1; i <= OPT.perGroup; i++) {
       const nn = String(i).padStart(2, '0');
-      spec.push({ pool: p, group: g, file: `${g}/${p}_${g}_${nn}.wav`, url: `sounds/${p}/${g}/${p}_${g}_${nn}.wav`,
-                  mirror: `celeste-sounds/madeline/${p}/${g}/${p}_${g}_${nn}.wav` });
+      const file = `${g}/${p}_${g}_${nn}.wav`;
+      const key = p + '/' + file;
+      spec.push({ pool: p, group: g, file, key, url: 'celeste-sounds/madeline/' + key });
     }
+    // 清单不可用时仍可测量音频，核对数显示为零。
+    let expected = {};
+    try {
+      const res = await fetch('js/sing-voice-hashes.json?v=20261215a');
+      if (res.ok) expected = (await res.json()) || {};
+    } catch { /* 离线时跳过清单核对 */ }
     let done = 0;
     const rows = await mapLimit(spec, 4, async sp => {
       const dec = await decode(sp.url);
       if (onProgress) onProgress(++done, spec.length, sp.url);
       if (!dec) return { ...sp, missing: true };
       const hash = await sha256(dec.ab);
-      // 镜像副本只做哈希核对（不参与测量）
-      let mirrorSame = null;
-      try {
-        const mr = await fetch(sp.mirror);
-        if (mr.ok) mirrorSame = (await sha256(await mr.arrayBuffer())) === hash;
-      } catch { mirrorSame = null; }
+      const mirrorSame = expected[sp.key] == null ? null : expected[sp.key] === hash;
       const it = measureItem(sp.pool, sp.group, sp.file, dec.buf, hash);
       return { ...it, mirrorSame };
     });
     const present = rows.filter(r => !r.missing);
-    // 去重统计（sounds/ 内 + 跨镜像）
+    // 去重统计（语音库内 + 清单校验）
     const hashes = new Set(present.map(r => r.hash));
     const mirrors = present.filter(r => r.mirrorSame !== null);
     const dedup = {

@@ -515,6 +515,7 @@
                 // ===== SSE 订阅（EventSource 无法加 Header，token 走 query） =====
                 let es = null;
                 function connect() {
+                    if (!BASE_URL) { setStatus('', API_UNAVAILABLE); return; }
                     setStatus('', '连接中…');
                     es = new EventSource(BASE_URL + '/realtime-chat/stream?token=' + encodeURIComponent(token));
                     es.addEventListener('chat', e => {

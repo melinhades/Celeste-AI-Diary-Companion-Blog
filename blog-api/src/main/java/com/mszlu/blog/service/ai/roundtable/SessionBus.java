@@ -44,6 +44,18 @@ public class SessionBus {
         emitter.onError(t -> cleanup.run());
     }
 
+    public void closeObservers() {
+        for (Subscriber s : subscribers) {
+            if (!s.observer) continue;
+            remove(s);
+            try {
+                s.emitter.complete();
+            } catch (RuntimeException ignored) {
+                // Already detached. Continue closing the remaining observers.
+            }
+        }
+    }
+
     private void remove(Subscriber s) {
         if (subscribers.remove(s) && s.observer) {
             observerCount.decrementAndGet();

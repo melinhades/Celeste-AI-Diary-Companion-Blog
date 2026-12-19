@@ -1413,6 +1413,7 @@
             if (k === ' ' || k.indexOf('arrow') === 0) e.preventDefault();
         });
         window.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
+        window.addEventListener('blur', function () { keys = {}; jumpEdge = dashEdge = false; });
         window.addEventListener('blur', function () { keys = {}; });
 
         // ===== 素材加载 =====
@@ -2318,9 +2319,49 @@
             madeline = m;
             m.setGround(groundAt);
             m.setWallAt(wallNearAt);
+            m.setSolidPoint((x, y) => y < 0 && (x < WALL_L || x >= WALL_R));
             m.setWallCollideFn(wallCollidesAt);
             initHeart();
             requestAnimationFrame(frame);
+        });
+
+        var advancePlayer = CelesteCharacter.createFixedStep(function (edt) {
+            var input = {
+                left: keys['a'] || keys['arrowleft'],
+                right: keys['d'] || keys['arrowright'],
+                down: keys['s'] || keys['arrowdown'],
+                up: keys['w'] || keys['arrowup'],
+                jumpHeld: !!keys['c'],
+                jumpPressed: jumpEdge,
+                grabHeld: !!keys['z'],
+                grabPressed: !!keys['z'],
+                dashPressed: dashEdge, dashHeld: !!keys['x'],
+                aimX: (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0),
+                aimY: (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0)
+            };
+            if (introLock) {
+                // IL: State=11 + Locked=true —— 演出期间玩家不接受按键，只走脚本 DummyWalkTo
+                input = { left: false, right: false, down: false, up: false,
+                    jumpHeld: false, jumpPressed: false, grabHeld: false, grabPressed: false,
+                    dashPressed: false, aimX: 0, aimY: 0 };
+                if (introWalk) {
+                    var wdir = (introWalk.target > madeline.x) ? 1 : -1;
+                    input.right = wdir > 0; input.left = wdir < 0; input.aimX = wdir;
+                }
+            }
+            madeline.update(edt, input);
+            if (introWalk) {
+                // IL: DummyMaxSpeed = 64；抵达后 DummyMoving = false
+                if (madeline.vx > 64) madeline.vx = 64;
+                if (madeline.vx < -64) madeline.vx = -64;
+                if (introWalk.backwards) madeline.facing = 1;
+                if (Math.abs(madeline.x - introWalk.target) <= 1) {
+                    madeline.vx = 0;
+                    var wcb = introWalk; introWalk = null; wcb.resolve();
+                }
+            }
+            if (madeline.y < CEIL_Y) { madeline.y = CEIL_Y; if (madeline.vy < 0) madeline.vy = 0; }
+            jumpEdge = dashEdge = false;
         });
 
         var cobwebWave = 0;                         // 蛛网摆动相位（Celeste.Cobweb 静态场景无 waveTimer，这里接 rdt 驱动）
@@ -2334,44 +2375,8 @@
 
             // —— 引擎推进（Freeze/Frozen/TimeRate 作用于引擎 dt；orb 属 FrozenUpdate 走 raw dt） ——
             var edt = (freezeT > 0 || frozen) ? 0 : rdt * timeRate;
-            if (edt > 0) {
-                var input = {
-                    left: keys['a'] || keys['arrowleft'],
-                    right: keys['d'] || keys['arrowright'],
-                    down: keys['s'] || keys['arrowdown'],
-                    up: keys['w'] || keys['arrowup'],
-                    jumpHeld: !!keys['c'],
-                    jumpPressed: jumpEdge,
-                    grabHeld: !!keys['z'],
-                    grabPressed: !!keys['z'],
-                    dashPressed: dashEdge,
-                    aimX: (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0),
-                    aimY: (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0)
-                };
-                if (introLock) {
-                    // IL: State=11 + Locked=true —— 演出期间玩家不接受按键，只走脚本 DummyWalkTo
-                    input = { left: false, right: false, down: false, up: false,
-                        jumpHeld: false, jumpPressed: false, grabHeld: false, grabPressed: false,
-                        dashPressed: false, aimX: 0, aimY: 0 };
-                    if (introWalk) {
-                        var wdir = (introWalk.target > madeline.x) ? 1 : -1;
-                        input.right = wdir > 0; input.left = wdir < 0; input.aimX = wdir;
-                    }
-                }
-                madeline.update(edt, input);
-                if (introWalk) {
-                    // IL: DummyMaxSpeed = 64；抵达后 DummyMoving = false
-                    if (madeline.vx > 64) madeline.vx = 64;
-                    if (madeline.vx < -64) madeline.vx = -64;
-                    if (introWalk.backwards) madeline.facing = 1;
-                    if (Math.abs(madeline.x - introWalk.target) <= 1) {
-                        madeline.vx = 0;
-                        var wcb = introWalk; introWalk = null; wcb.resolve();
-                    }
-                }
-                if (madeline.y < CEIL_Y) { madeline.y = CEIL_Y; if (madeline.vy < 0) madeline.vy = 0; }
-            }
-            jumpEdge = false; dashEdge = false;
+            if (edt > 0) advancePlayer(edt);
+            else jumpEdge = dashEdge = false;
 
             // —— resortLantern：碰撞触发（IL: OnPlayer，需 Speed!=Zero）+ 呼吸/Wiggler 推进（走引擎 dt，冻结即停）——
             for (var li = 0; li < LANTERN_STATE.length; li++) {

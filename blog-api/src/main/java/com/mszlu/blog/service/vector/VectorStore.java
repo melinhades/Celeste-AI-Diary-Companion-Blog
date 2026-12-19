@@ -62,6 +62,11 @@ public interface VectorStore {
         invalidate(userId);
     }
 
+    /** 主库分片随日记在同一事务删除。外部索引必须报告失败才能重试。 */
+    default void purgeDiary(String userId, String diaryId) {
+        invalidate(userId);
+    }
+
     /** 健康检查：底层存储可用返回 true */
     boolean healthy();
 }

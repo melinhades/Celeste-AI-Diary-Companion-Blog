@@ -11,6 +11,9 @@ public class DiaryParam {
     /** 日记ID（更新时提供，新增时可为空） */
     private String id;
 
+    /** 同一次保存的网络重试复用，按账号隔离。 */
+    private String requestId;
+
     /** 标题 */
     private String title;
 

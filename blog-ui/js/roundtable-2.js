@@ -1045,6 +1045,7 @@ initHeader();
 
     /** 建立（或静默重连）SSE；isReconnect 时不重置舞台、不刷召集提示 */
     function openBus(arg, isReconnect) {
+        if (!BASE_URL) { addSystemLine(API_UNAVAILABLE); return; }
         if (es) { try { es.close(); } catch (e) {} }
         if (!isReconnect) {
             manualClose = false;

@@ -1,7 +1,39 @@
+// 与 WebMVCConfig / MemorialSceneWebSocketConfig 的来源白名单保持一致。
+// 未配置的预览域名不携带凭据发请求，也不回落到页面自身的 origin。
+function resolveApiBase(loc) {
+    if (loc.origin === 'https://instapix.icu' || loc.origin === 'https://www.instapix.icu') {
+        return 'https://api.instapix.icu';
+    }
+    if (loc.protocol === 'http:' && (loc.hostname === 'localhost' || loc.hostname === '127.0.0.1')) {
+        return 'http://localhost:8888';
+    }
+    return '';
+}
 
-const BASE_URL = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
-    ? 'http://localhost:8888'
-    : 'https://api.instapix.icu';
+const BASE_URL = resolveApiBase(location);
+const API_UNAVAILABLE = '当前站点未配置后端，网络功能已停用。请使用 localhost 或正式站点。';
+if (!BASE_URL) {
+    document.addEventListener('DOMContentLoaded', () => {
+        const notice = document.createElement('div');
+        notice.setAttribute('role', 'status');
+        notice.style.cssText = 'position:fixed;top:0;inset-inline:0;z-index:2147483647;padding:6px;background:#30253f;color:white;text-align:center;font:14px/1.5 sans-serif;pointer-events:none';
+        notice.textContent = API_UNAVAILABLE;
+        document.body.appendChild(notice);
+    });
+}
+
+// 普通请求、上传和 POST 流使用同一个出口。静态音视频资源仍由页面自己加载。
+// 日记页包含延时分析和流式重试。捕获打开页面时的凭据，换号后禁止旧页借用新令牌。
+let diarySessionToken;
+function apiFetch(path, options) {
+    if (diarySessionToken !== undefined && (!diarySessionToken ||
+        diarySessionToken !== localStorage.getItem('token') ||
+        options?.headers?.Authorization !== diarySessionToken)) {
+        return Promise.reject(new Error('登录状态已改变'));
+    }
+    if (!BASE_URL) return Promise.reject(new Error(API_UNAVAILABLE));
+    return fetch(BASE_URL + path, options);
+}
 
 function newClientMsgId() {
     try {
@@ -11,6 +43,7 @@ function newClientMsgId() {
 }
 
 function api(path, method, body, timeoutMs) {
+    if (!BASE_URL) return Promise.resolve({ success: false, msg: API_UNAVAILABLE });
     method = (method || 'GET').toUpperCase();
     // 聊天发送自动带客户端消息 ID：后端用它做弱网重试/双击幂等
     if (method === 'POST' && path.split('?')[0] === '/chat'
@@ -26,9 +59,15 @@ function api(path, method, body, timeoutMs) {
     if (token) options.headers['Authorization'] = token;
     if (body) options.body = JSON.stringify(body);
     if (timeoutMs) options.signal = AbortSignal.timeout(timeoutMs);
-    return fetch(BASE_URL + path, options)
-        .then(r => r.json())
-        .catch(() => ({ success: false, msg: '网络错误' }));
+    return apiFetch(path, options)
+        .then(r => {
+            // 即使网关返回 HTML，也要区分明确拒绝和断网，避免用离线身份回读。
+            if (path === '/users/currentUser' && (r.status === 401 || r.status === 403)) {
+                return { success: false, msg: '登录失效或没有权限', code: r.status };
+            }
+            return r.json();
+        })
+        .catch(() => ({ success: false, msg: '网络错误', networkError: true }));
 }
 
 function escHtml(str) {
@@ -112,7 +151,7 @@ window.claimSeedBerry = claimSeedBerry;
 const USER_SCOPED_KEYS = [
     'badelineChatLog', 'badelineDiaryStandInV1', 'berryBalance', 'berryOwned',
     'crystalHeart', 'dailyPostcardCache', 'diaryChatSessionId', 'diaryFarewell',
-    'diaryLastSaveDate', 'diarySaveCount', 'diarySnapshots', 'diaryStreak', 'diaryUnsaved',
+    'diaryLastSaveDate', 'diarySaveCount', 'diarySnapshots', 'diaryStreak',
     'heartCrystalDay', 'heartDoorHearts', 'heartDoorLit', 'heartDoorSplit',
     'lastEmotion', 'madeline_emotion', 'mirrorBroken', 'dreamDash',
     'pmLastVisit', 'postcardDate',
@@ -121,7 +160,7 @@ const USER_SCOPED_KEYS = [
     'seedState_v2'
 ];
 /** 纯展示/缓存类：登出即作废，避免下一个账号看到上一个人的明信片 */
-const SESSION_DISPLAY_KEYS = ['dailyPostcardCache', 'postcardDate', 'pmLastVisit',
+const SESSION_DISPLAY_KEYS = ['diaryIdentity', 'dailyPostcardCache', 'postcardDate', 'pmLastVisit',
                               'lastEmotion', 'madeline_emotion'];
 
 function clearUserScopedStorage() {
@@ -164,11 +203,12 @@ function clearSessionDisplayStorage() {
  */
 (function reconcileAccountOnce() {
     if (localStorage.getItem('__account')) return;
-    if (!localStorage.getItem('token')) return;
+    const token = localStorage.getItem('token');
+    if (!token) return;
     api('/users/currentUser', 'GET', null, 5000).then(res => {
-        if (!res || !res.success || !res.data) return;
+        if (localStorage.getItem('token') !== token || !res?.success || !res.data?.account) return;
         clearUserScopedStorage();
         localStorage.setItem('__account', res.data.account || '');
-        location.reload();
+        if (diarySessionToken === undefined) location.reload();
     }).catch(() => {});
 })();

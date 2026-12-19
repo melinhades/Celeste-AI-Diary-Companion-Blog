@@ -23,26 +23,9 @@
 (function () {
     'use strict';
 
-    // ---- 1. 从 localStorage 提取日记全部文本 ----
+    // 只接受当前日记页绑定的输入。BerryOS 等页面不能扫描浏览器里的其他草稿。
     function extractDiaryText() {
-        // 优先读保存成功当下拍下的正文快照：jbook-* 草稿随后会被清空，
-        // 延迟检测不能再依赖 localStorage 里的草稿。快照为空时行为不变。
-        var snapshot = window._pptDiarySnapshot;
-        if (typeof snapshot === 'string' && snapshot.trim()) return snapshot;
-        var keys = Object.keys(localStorage).filter(function (k) {
-            return k.startsWith('jbook-');
-        });
-        // 按页码+字段序排序
-        keys.sort(function (a, b) {
-            var pa = a.split('-'), pb = b.split('-');
-            return (pa[1] - pb[1]) || (pa[2] - pb[2]);
-        });
-        var chunks = [];
-        keys.forEach(function (k) {
-            var v = localStorage.getItem(k);
-            if (v && v.trim()) chunks.push(v.trim());
-        });
-        return chunks.join('\n');
+        return window.readCurrentDiaryText?.() || '';
     }
 
     // ---- 2. 中文分词（极简 hash 映射，依赖字典文件可扩展）----

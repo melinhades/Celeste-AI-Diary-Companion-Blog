@@ -1,6 +1,6 @@
 /* cassette.exe · 磁带机环境混音台
    实体硬件方向：深夜蓝金属拉丝面板 + 内嵌磁带窗 + 粉/琥珀指示灯色。
-   在 common.css 之后加载：背景替换为 Celeste 第六章 cassette 房间（bgs/06）多层视差。 */
+   场景由 #cxMadeline 统一合成。 */
 
 :root {
     --cx-face-1: #262e4a;
@@ -16,269 +16,87 @@
 }
 
 body {
-    /* 背景层由 .cx-bg 负责；这里只留同色系兜底，避免图片加载前闪白 */
-    background: #1b0d12;
-}
-/* 暗角，把视线收进机器 */
-body::after {
-    content: '';
-    position: fixed;
-    inset: 0;
-    z-index: 0;
-    pointer-events: none;
-    background:
-        linear-gradient(90deg, rgba(4, 6, 16, 0) 34%, rgba(4, 6, 16, 0.28) 58%, rgba(4, 6, 16, 0.46) 100%),
-        radial-gradient(120% 90% at 50% 18%, transparent 55%, rgba(4, 6, 16, 0.55) 100%);
-}
-/* vignette 已按原作 Style.Foregrounds 画进游戏图层（Misc/vignette.png，alpha 0.6，
-   屏幕空间、scroll=0），这里停用，避免叠加成双重暗角。右栏可读性靠 ::after 的 scrim。 */
-body::before {
-    content: '';
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 3;
-    pointer-events: none;
-    background: none;
-}
-
-/* ============ 第六章 cassette 场景背景（bgs/06） ============
-   原始虚拟分辨率 320×180；bg0/bg1/bg2 为 320×180（含透明画布），fx0 为 320×200。
-   统一按 320 宽做 cover：tile 宽 = max(100vw, 100vh * 16/9)，高度随宽等比。
-   视差滚动量由 js/cassette-bg.js 写入 --cx-scroll，fx0 的 speedx 用无缝 CSS 漂移。 */
-.cx-bg {
-    --cx-tile: max(100vw, 177.7778vh);
-    position: fixed;
-    inset: 0;
-    z-index: 0;
+    margin: 0;
     overflow: hidden;
-    pointer-events: none;
-    background: #1b0d12;
+    background: linear-gradient(#11192e, #05080d 40%);
+    --cx-faint: #a1b5cf;
+    --cx-dim: #c1d5e8;
+    --cx-hot: #ffb4ad;
+    --cx-line: rgba(156,212,240,.19);
 }
-.cx-bg-layer {
-    position: absolute;
-    inset: 0;
-    background-repeat: repeat;
-    background-size: var(--cx-tile) auto;
-    background-position-x: 0;
-    background-position-y: calc(var(--cx-y, 0px) - var(--cx-scroll, 0px) * var(--cx-fy, 0));
-    transform: translateZ(0);
-}
-.cx-bg-bg0 {
-    background-image: url('../Atlases/Gameplay/bgs/06/bg0.png');
-    --cx-fy: 0.02;
-}
-.cx-bg-bg1 {
-    background-image: url('../Atlases/Gameplay/bgs/06/bg1.png');
-    --cx-fy: 0.1;
-    opacity: 0.8;
-}
-.cx-bg-fx1 {
-    background-image: url('../Atlases/Gameplay/bgs/06/fx0.png');
-    --cx-fy: 0.3;
-    opacity: 0.1;
-    mix-blend-mode: screen;
-    animation: cxBgDrift 106.6667s linear infinite;
-}
-.cx-bg-bg2 {
-    background-image: url('../Atlases/Gameplay/bgs/06/bg2.png');
-    --cx-fy: 0.2;
-}
-.cx-bg-fx2 {
-    background-image: url('../Atlases/Gameplay/bgs/06/fx0.png');
-    /* 原作第二次 fx0 的 y=10：10 / 320 = 1/32 个 tile */
-    --cx-y: calc(var(--cx-tile) / 32);
-    --cx-fy: 0.3;
-    opacity: 0.15;
-    mix-blend-mode: screen;
-    animation: cxBgDrift 53.3333s linear infinite;
-}
-@keyframes cxBgDrift {
-    from { background-position-x: 0; }
-    to   { background-position-x: var(--cx-tile); }
-}
-
-/* ============ 第六章 lvl_b-00 房间层（bg 瓦片 + 地形 + NPC，叠加在 bgs/06 上） ============ */
-.cx-room {
-    position: fixed;
-    inset: 0;
-    z-index: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-    image-rendering: pixelated;
-    /* 场景现在在角色层合成并统一做 ColorGrade；这层画布只做离屏暂存，不再压亮度/饱和度 */
-}
-
-/* ============ 第六章 lvl_b-00 水层（叠加层，不替换 bgs/06） ============ */
-.cx-water {
-    position: fixed;
-    inset: 0;
-    z-index: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-    image-rendering: pixelated;
-}
-
-/* ============ 可操作 Madeline（celeste-character.js 接线层） ============ */
 #cxMadeline {
     position: fixed;
-    inset: 0;
-    z-index: 2;
-    width: 100%;
-    height: 100%;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    transform-origin: center bottom;
     image-rendering: pixelated;
     pointer-events: none;
-    user-select: none;
-    -webkit-user-drag: none;
     opacity: 0;
-    transition: opacity 0.25s;
+    transition: opacity .25s;
 }
 #cxMadeline.is-ready { opacity: 1; }
 
+/* 混音台停靠在左上角，低矮窗口仅在面板里滚动。 */
 .cx-wrap {
-    position: relative;
-    /* UI 永远压在场景层之上：Madeline/老奶奶走到右栏下方时，文字仍清晰可读 */
+    --edge: clamp(10px, 2vw, 28px);
+    position: fixed;
     z-index: 3;
-    max-width: 1080px;
-    margin: 0 auto;
-    padding: 38px 24px 72px;
-    animation: cxIn 0.5s ease both;
+    top: var(--edge);
+    left: var(--edge);
+    width: min(338px, 100vw - 2 * var(--edge));
+    max-height: calc(63dvh - var(--edge));
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #56718d transparent;
+    padding: 0 14px 12px;
+    color: var(--cx-ink);
+    background: linear-gradient(145deg, rgba(22,39,63,.96), rgba(9,18,38,.91));
+    border: 1px solid #688da4;
+    border-radius: 5px;
+    box-shadow: 0 0 0 3px #0b1225, inset 0 2px #38516c, 0 6px 0 #070d1cb0;
 }
-@keyframes cxIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-
-/* ---------- 顶栏 ---------- */
+.cx-wrap *, .cx-wrap { box-sizing: border-box; }
+.cx-wrap button { font-family: inherit; }
+.cx-wrap p, .cx-title { margin: 0; }
 .cx-top {
     display: flex;
-    align-items: baseline;
-    gap: 14px;
-    padding-bottom: 18px;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
     border-bottom: 1px solid var(--cx-line);
 }
-.cx-back {
-    font-size: 14px;
-    color: var(--cx-dim);
-    transition: color 0.2s;
+.cx-title { font-size: 15px; letter-spacing: .06em; font-weight: 400; }
+.cx-title span, .cx-back:hover { color: var(--cx-hot); }
+.cx-back, #cxToggle { color: var(--cx-dim); font-size: 12px; }
+#cxToggle {
+    cursor: pointer;
+    padding: 6px 8px;
+    background: #213953;
+    border: 1px solid #46627c;
+    border-radius: 3px;
 }
-.cx-back:hover { color: var(--cx-hot); }
-.cx-title {
-    font-size: 25px;
-    letter-spacing: 0.05em;
-    color: var(--cx-ink);
-    font-weight: 400;
-}
-.cx-title span { color: var(--cx-hot); }
-.cx-sub {
-    margin-left: auto;
-    font-size: 11px;
-    letter-spacing: 0.18em;
-    color: var(--cx-faint);
-}
-
-/* ---------- 布局 ---------- */
-.cx-main {
-    display: grid;
-    grid-template-columns: 360px 1fr;
-    gap: 40px;
-    margin-top: 34px;
-    align-items: start;
-}
-
-/* ============ 左：磁带机面板 ============ */
+#cxToggle[aria-expanded=true] { color: #a4eff5; }
 .cx-deck {
-    position: relative;
-    border-radius: 16px;
-    padding: 30px 26px 26px;
-    background:
-        repeating-linear-gradient(115deg, rgba(255,255,255,0.014) 0 2px, transparent 2px 5px),
-        linear-gradient(165deg, var(--cx-face-1) 0%, var(--cx-face-2) 46%, var(--cx-face-3) 100%);
-    border: 1px solid rgba(190, 205, 245, 0.12);
-    box-shadow:
-        inset 0 1px 0 rgba(255,255,255,0.10),
-        inset 0 -14px 30px rgba(0,0,0,0.35),
-        0 24px 50px rgba(3, 5, 14, 0.55);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 18px;
+    display: grid;
+    grid-template-columns: 78px minmax(0,1fr);
+    gap: 8px 10px;
+    margin-top: 12px;
 }
-/* 四角螺丝 */
-.screw {
-    position: absolute;
-    width: 9px; height: 9px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 35% 30%, #6b7596, #2a3149 70%);
-    box-shadow: inset 0 0 2px rgba(0,0,0,0.8), 0 1px 1px rgba(255,255,255,0.12);
-}
-.screw::after {
-    content: '';
-    position: absolute; left: 1px; right: 1px; top: 50%;
-    height: 1px; background: rgba(0,0,0,0.55);
-    transform: rotate(38deg);
-}
-.screw.tl { top: 12px; left: 12px; }
-.screw.tr { top: 12px; right: 12px; }
-.screw.bl { bottom: 12px; left: 12px; }
-.screw.br { bottom: 12px; right: 12px; }
-
-.deck-brand {
-    font-size: 11px;
-    letter-spacing: 0.34em;
-    color: var(--cx-faint);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 3px;
-}
-.deck-brand span { font-size: 9px; letter-spacing: 0.26em; color: #4d5675; }
-
-/* 磁带窗：深陷暗舱 */
 .cx-window {
-    width: 100%;
-    border-radius: 12px;
-    padding: 24px 18px 12px;
-    background:
-        linear-gradient(180deg, #05070f, #0b1020);
-    box-shadow:
-        inset 0 3px 14px rgba(0,0,0,0.9),
-        inset 0 -1px 0 rgba(160,180,230,0.08),
-        0 1px 0 rgba(255,255,255,0.05);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
+    grid-row: span 2;
+    display: grid;
+    place-items: center;
+    background: radial-gradient(#393352, #080f20);
+    box-shadow: inset 0 2px 5px #050816;
+    border-radius: 4px;
 }
-.cx-tape {
-    position: relative;
-    width: 148px; height: 148px;
-    display: flex; align-items: center; justify-content: center;
-}
-.cx-tape img {
-    width: 100%; height: 100%;
-    object-fit: contain;
-    image-rendering: pixelated;
-    filter: saturate(0.92) brightness(0.92);
-    transition: filter 0.3s;
-}
-/* 转动：粉色暖光从窗底漫上来 */
-.cx-tape.playing img { filter: saturate(1.05) brightness(1.02); }
-.cx-tape.playing::after {
-    content: '';
-    position: absolute;
-    left: 50%; bottom: -10px;
-    width: 110px; height: 16px;
-    transform: translateX(-50%);
-    background: radial-gradient(ellipse at center, rgba(232,169,176,0.55), transparent 70%);
-    filter: blur(3px);
-    animation: lamp 2.4s ease-in-out infinite;
-}
-@keyframes lamp { 0%,100% { opacity: .75; } 50% { opacity: 1; } }
-.win-caption {
-    font-size: 9px;
-    letter-spacing: 0.3em;
-    color: #49516e;
-}
+.cx-tape img { display: block; width: 68px; height: 68px; image-rendering: pixelated; }
+.cx-vol-row { grid-column: 1 / -1; }
+.cx-wrap input[type=range] { min-width: 0; width: 0; }
+.cx-wrap .cx-key { flex: 1; border-radius: 4px; width: auto; padding: 6px; }
+.cx-wrap .cx-now { padding: 6px; min-height: 30px; font-size: 12px; border-radius: 3px; }
+.cx-wrap .cx-now .now-time { color: var(--cx-dim); letter-spacing: 0; }
 
 /* 状态行：像设备的 LCD 小窗（左文案 · 右计时） */
 .cx-now {
@@ -365,60 +183,51 @@ body::before {
 }
 .vol-r { text-align: right; min-width: 20px; letter-spacing: 0; }
 
-/* ============ 右：音源 / 场景 ============ */
-.cx-sources { display: flex; flex-direction: column; position: relative; z-index: 0; }
-/* 右栏可读性 scrim：只压在右栏这块 UI 上，不动场景亮度/对比 */
-.cx-sources::before {
-    content: '';
-    position: absolute;
-    inset: -18px -12px;
-    z-index: -1;
-    pointer-events: none;
-    /* 洞穴地形是高对比的亮绿/亮青，右栏只有淡 scrim 时细字会被纹理吃掉；
-       这里在右侧再压一档，同时保持左缘透明，不与场景硬切 */
-    background: linear-gradient(90deg,
-        rgba(4, 6, 16, 0) 0%,
-        rgba(4, 6, 16, 0.38) 34%,
-        rgba(4, 6, 16, 0.66) 72%,
-        rgba(4, 6, 16, 0.78) 100%);
+/* 音源按键与场景推子 */
+.cx-sources[hidden] { display: none; }
+.cx-sources {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0,1fr));
+    gap: 6px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--cx-line);
 }
-/* 场景精灵会走到右栏下方，给文案一层暗描边保证可读 */
-.cx-sources .sr-name,
-.cx-sources .sr-tag,
-.cx-sources .cx-lbl {
-    text-shadow: 0 1px 2px rgba(2, 4, 10, 0.85), 0 0 8px rgba(2, 4, 10, 0.55);
-}
-.cx-lbl {
-    font-size: 10px;
-    letter-spacing: 0.3em;
-    color: var(--cx-faint);
-    padding: 2px 2px 12px;
-}
-.cx-lbl.gap { margin-top: 30px; }
-
 .src-row, .sc-head {
-    width: 100%;
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 13px 10px 13px 8px;
-    border: 0;
-    border-bottom: 1px solid var(--cx-line);
-    background: transparent;
-    text-align: left;
+    gap: 8px;
+    width: 100%;
+    padding: 0 10px;
+    min-height: 36px;
+    border: 1px solid var(--cx-line);
+    border-radius: 3px;
+    background: #21375299;
+    color: #daeafa;
+    font-size: 14px;
     cursor: pointer;
-    color: inherit;
-    transition: background 0.18s;
 }
-.src-row:hover, .scene:hover .sc-head { background: rgba(232,169,176,0.045); }
-.sr-name { font-size: 15px; color: #d7dbeb; }
-.sr-tag {
-    margin-left: auto;
+.src-row:hover, .sc-head:hover { background: #31506a; }
+.src-row.on, .scene.on .sc-head {
+    border-color: #d58e94;
+    background: #57354699;
+}
+.sr-tag { margin-left: auto; color: var(--cx-dim); font-size: 11px; }
+.scene:not(.on) .seg, .scene:not(.on) .fader { display: none; }
+.scene { grid-column: 1 / -1; }
+.scene.on { padding-bottom: 4px; }
+.scene.on .seg { margin: 8px 0 0; }
+.scene.on .fader { margin: 4px 0 0; }
+.cx-sources .sr-eq { margin-left: auto; }
+.cx-sources .cx-hint {
+    grid-column: 1 / -1;
     font-size: 11px;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
     color: var(--cx-faint);
-    font-family: 'Renogare', 'CelesteZH', sans-serif;
+    padding-top: 6px;
+    text-align: center;
 }
+
 /* 选中标记：凹槽里的粉色小灯 */
 .sr-mark {
     width: 7px; height: 7px;
@@ -435,13 +244,6 @@ body::before {
 }
 .src-row.on .sr-name,
 .scene.on .sc-head .sr-name { color: var(--cx-hot); }
-
-/* 场景卡：内嵌控制槽 */
-.scene {
-    border-bottom: 1px solid var(--cx-line);
-    padding: 6px 0 16px;
-}
-.scene .sc-head { padding-bottom: 12px; }
 
 /* 硬件分段开关 */
 .seg {
@@ -547,24 +349,6 @@ input[type="range"]::-moz-range-thumb {
     background: linear-gradient(180deg, #f0bcc4, var(--cx-hot) 70%);
 }
 
-/* ---------- 桌面：右栏收窄靠右，把画面中央让给场景 ----------
-   老奶奶站在 lvl_b-00 的中央，整列按钮铺满右栏时她整个被压在文字下面
-   （对话时会暗化面板所以那时看得见，平时看不见）。收窄后她落在两栏
-   之间的空档里，既是取景留白，也让「点她」这件事有个可发现的目标。 */
-@media (min-width: 861px) {
-    .cx-sources { width: 100%; max-width: 420px; justify-self: end; }
-}
-
-/* ---------- 窄屏 ---------- */
-@media (max-width: 860px) {
-    .cx-main { grid-template-columns: 1fr; gap: 28px; }
-    .cx-sub { display: none; }
-    .cx-deck { max-width: 420px; width: 100%; margin: 0 auto; }
-    .sr-tag { display: none; }
-    .seg { margin-left: 0; }
-    .fader { margin-left: 0; max-width: none; }
-}
-
 /* ============================================================
    第二轮：状态回馈 / 可达性 / 性能（均为纯 CSS，不引任何依赖）
    ============================================================ */
@@ -636,11 +420,6 @@ input[type="range"]::-moz-range-thumb {
     to   { transform: scaleY(1); }
 }
 
-/* 桌面：右栏滚到下面选音源时，磁带机不跟着滚出视口 */
-@media (min-width: 861px) {
-    .cx-deck { position: sticky; top: 24px; }
-}
-
 /* 键盘焦点：全页统一可见 */
 .cx-back:focus-visible,
 .cx-key:focus-visible,
@@ -653,186 +432,25 @@ input[type="range"]:focus-visible {
 }
 
 /* 减少动画：保留状态差异，去掉持续运动 */
-@media (prefers-reduced-motion: reduce) {
-    .cx-wrap { animation: none; }
-    body::before { animation: none; }
-    .cx-tape img { transition: none; }
-    .cx-tape.playing::after { animation: none; }
-    .sr-eq i { animation: none; transform: scaleY(0.6); }
-    .cx-bg-fx1, .cx-bg-fx2 { animation: none; }
-    #cxPixelMadeline { transition: none; }
-    .cx-dlg { animation: none; }
-    .cx-dlg-more { animation: none; }
+#cxToggle:focus-visible, .sc-head:focus-visible, .cx-egg-hot:focus-visible {
+    outline: 2px solid #a4eff5;
+    outline-offset: 2px;
 }
-
-/* ============ 第六章 CH6_OLDLADY 对话层 ============
-   框体用原作 Atlases/Portraits/textbox/granny.png（九宫格：四边 60px 固定，中段拉伸），
-   头像用 Atlases/Portraits/{granny,madeline}/*.png（160×160，最近邻缩到 112）。
-   原作 [GRANNY right …] / [MADELINE left …] 的头像落位就是左右交替，这里按 side 切。 */
-.cx-dlg {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 6;
-    display: flex;
-    justify-content: center;
-    padding: 0 20px 26px;
-    pointer-events: none;
-    animation: cxDlgIn 0.22s ease-out both;
-}
-.cx-dlg[hidden] { display: none; }
-
-/* 对话时把左右两块面板压暗：对话框横跨底部，不压会互相遮挡 */
-.cx-deck, .cx-sources { transition: opacity 0.28s ease; }
-body.cx-talking .cx-deck { opacity: 0.26; }
-body.cx-talking .cx-sources { opacity: 0.2; pointer-events: none; }
-
-@keyframes cxDlgIn {
-    from { opacity: 0; transform: translateY(12px); }
-    to { opacity: 1; transform: none; }
-}
-
-.cx-dlg-box {
-    position: relative;
-    box-sizing: border-box;
-    width: min(860px, 90vw);
-    min-height: 116px;
-    border: 26px solid transparent;
-    border-image: url('../Atlases/Portraits/textbox/granny.png') 60 fill stretch;
-    padding: 2px 14px 8px;
-    pointer-events: auto;
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-}
-
-.cx-dlg-face {
-    position: absolute;
-    left: 0;
-    bottom: -8px;
-    width: 120px;
-    height: 120px;
-    image-rendering: pixelated;
-    filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.55));
-    transition: opacity 0.12s linear;
-}
-
-.cx-dlg-main {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    min-height: 104px;
-    padding-left: 132px;
-}
-
-.cx-dlg-box.is-right .cx-dlg-face { left: auto; right: 0; }
-.cx-dlg-box.is-right .cx-dlg-main { padding-left: 0; padding-right: 132px; }
-
-.cx-dlg-name {
-    margin: 6px 0 3px;
-    font-family: var(--cx-sans, system-ui, sans-serif);
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: 0.12em;
-    color: #66ea3a;
-    transition: color 0.15s linear;
-}
-.cx-dlg-name.is-madeline { color: #ff9ab5; }
-
-.cx-dlg-text {
-    margin: 0;
-    font-family: var(--cx-sans, system-ui, sans-serif);
-    font-size: 16px;
-    line-height: 1.62;
-    letter-spacing: 0.02em;
-    color: #f2ebe3;
-    white-space: pre-line;
-    text-shadow: 0 1px 0 rgba(0, 0, 0, 0.65);
-}
-
-.cx-dlg-caret {
-    display: inline-block;
-    width: 7px;
-    height: 1.05em;
-    margin-left: 2px;
-    vertical-align: -0.15em;
-    background: #e2b06a;
-    opacity: 0.75;
-    animation: cxCaret 0.8s steps(1) infinite;
-}
-@keyframes cxCaret { 50% { opacity: 0; } }
-
-/* 原作 {*}…{/*}：强调关键字（「我已经放下了」的「放下」）——比正文亮一档并微微发光 */
-.cx-dlg-text .cx-hl {
-    color: #fff6e2;
-    text-shadow: 0 0 7px rgba(255, 214, 150, 0.55), 0 1px 0 rgba(0, 0, 0, 0.7);
-}
-
-/* 原作 {~}…{~}：抖动——用 steps 让位移是跳变而不是平滑插值，更像像素抖动 */
-.cx-dlg-text .cx-shake {
-    display: inline-block;
-    animation: cxShake 0.22s steps(2, end) infinite;
-}
-@keyframes cxShake {
-    0% { transform: translate(0, 0); }
-    50% { transform: translate(1px, -1px); }
-    100% { transform: translate(-1px, 1px); }
-}
-
-.cx-dlg-more {
-    position: absolute;
-    right: 16px;
-    bottom: 8px;
-    width: 0;
-    height: 0;
-    border-left: 5px solid transparent;
-    border-right: 5px solid transparent;
-    border-top: 7px solid var(--cx-amber, #e2b06a);
-    opacity: 0;
-    transition: opacity 0.15s linear;
-    animation: cxMoreBob 1.05s ease-in-out infinite;
-}
-.cx-dlg-box.is-done .cx-dlg-more { opacity: 0.95; }
-@keyframes cxMoreBob {
-    0%, 100% { transform: translateY(0); }
-    50% { transform: translateY(3px); }
-}
-
-/* 彩蛋热区：跟随老奶奶头肩的透明点击块（位置由脚本写入），
-   压在半透明右栏之上才收得到点击；只盖一小块，不影响整列音源按钮 */
 .cx-egg-hot {
     position: fixed;
-    z-index: 4;
+    z-index: 2;
     cursor: pointer;
-    border-radius: 6px;
-    -webkit-tap-highlight-color: transparent;
+    appearance: none;
+    background: transparent;
+    border: 0;
+    padding: 0;
 }
-.cx-egg-hot[hidden] { display: none; }
-
-/* 走近提示：贴在 NPC 头顶，位置由脚本写入 left/top */
-.cx-talk {
-    position: fixed;
-    z-index: 5;
-    transform: translate(-50%, -100%);
-    padding: 3px 9px;
-    border: 1px solid rgba(226, 176, 106, 0.45);
-    border-radius: 4px;
-    background: rgba(11, 9, 13, 0.84);
-    color: var(--cx-amber, #e2b06a);
-    font-family: var(--cx-sans, system-ui, sans-serif);
-    font-size: 12px;
-    letter-spacing: 0.06em;
-    white-space: nowrap;
-    pointer-events: none;
+@media (max-width: 370px) {
+    .cx-deck { grid-template-columns: 58px minmax(0,1fr); }
+    .cx-tape img { width: 54px; height: 54px; }
+    .seg button { padding-inline: 10px; }
 }
-.cx-talk[hidden] { display: none; }
-
-@media (max-width: 720px) {
-    .cx-dlg { padding: 0 10px 12px; }
-    .cx-dlg-box { width: 94vw; border-width: 20px; padding: 0 8px 6px; min-height: 96px; }
-    .cx-dlg-face { width: 84px; height: 84px; bottom: -2px; }
-    .cx-dlg-main { padding-left: 94px; min-height: 80px; }
-    .cx-dlg-box.is-right .cx-dlg-main { padding-right: 94px; }
-    .cx-dlg-text { font-size: 14px; line-height: 1.55; }
-    .cx-dlg-name { font-size: 11px; }
+@media (prefers-reduced-motion: reduce) {
+    #cxMadeline { transition: none; }
+    .sr-eq i { animation: none; transform: scaleY(.6); }
 }

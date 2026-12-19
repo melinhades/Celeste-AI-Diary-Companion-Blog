@@ -44,7 +44,7 @@
 <canvas id="cv" width="1160" height="280"></canvas>
 <pre id="log">准备就绪。所有按钮首次点击会解锁音频。建议顺序：① → ② → ③ 试听 → ④ 出报告。</pre>
 
-<script src="js/sing-v5.js?v=20261031b"></script>
+<script src="js/sing-v5.js?v=20261215a"></script>
 <script>
 let ctx = null, eng = null, lastProf = null, lastPlan = null, bufPsola = null, bufLpc = null, full = null;
 const $ = id => document.getElementById(id), logEl = $('log');
@@ -66,13 +66,13 @@ function download(name, obj) {
 // ---------- ① 库存审计 ----------
 $('btnAudit').onclick = async function () {
   const e = await ensureEngine();
-  this.disabled = true; log('开始审计：80 文件 + 镜像哈希核对 + 逐文件测量…');
+  this.disabled = true; log('开始审计：80 文件 + 清单哈希核对 + 逐文件测量…');
   const t0 = performance.now();
   const a = await e.runAudit((i, n, url) => { if (i % 10 === 0 || i === n) log(`  ${i}/${n} ${url.split('/').slice(-2).join('/')}`); });
   log(`审计完成（${((performance.now() - t0) / 1000).toFixed(1)}s）`);
   const d = a.dedup;
   log(`去重：列出 ${d.filesListed}，存在 ${d.filesPresent}，唯一哈希 ${d.uniqueHashes}，池内重复 ${d.intraDuplicates}；` +
-      `镜像核对 ${d.mirrorChecked}（一致 ${d.mirrorSame}，不一致 ${d.mirrorDiff}）`);
+      `清单核对 ${d.mirrorChecked}（一致 ${d.mirrorSame}，不一致 ${d.mirrorDiff}）`);
   for (const p of e.POOLS) {
     const r = a.pools[p];
     log(`【${p}】n=${r.n} 准入=${r.admissible} f0中位=${r.f0MedianHz.toFixed(1)}Hz 浊音率中位=${r.voicedRatioMed.toFixed(2)} ` +

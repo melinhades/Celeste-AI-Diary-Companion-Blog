@@ -110,6 +110,9 @@ public class DiaryServiceImpl implements DiaryService {
     private DiaryMapper diaryMapper;
 
     @Autowired
+    private DiaryWrites diaryWrites;
+
+    @Autowired
     private HeartCrystalMapper heartCrystalMapper;
 
     @Autowired
@@ -200,6 +203,24 @@ public class DiaryServiceImpl implements DiaryService {
         diary.setContent(content);
         diary.setUpdateDate(now);
 
+        Result saved = diaryWrites.once(userId, param, () -> persistDiary(userId, param, diary, now));
+        if (!saved.isSuccess() || diary.getId() == null) return saved;
+
+        // 情绪分析：仅普通日记异步跑（结果落库供次日对话/周月汇总）；梦境不进白天情绪统计
+        if (!"dream".equals(diary.getType())) {
+            analyzeEmotionAsync(userId, diary.getId(), content);
+        }
+
+        // 保存成功后异步提取记忆：日记是单边内容，走专门的日记提取规则（不再传空 aiReply 套对话模式）
+        memoryService.extractDiaryAsync(userId, diary.getId(), content);
+
+        // 日记分片 + 向量化，进 RAG 知识库（异步，不阻塞保存）
+        memoryService.chunkDiary(userId, diary.getId(), diary.getTitle(), content);
+
+        return Result.success(diary.getId());
+    }
+
+    private Result persistDiary(String userId, DiaryParam param, Diary diary, Date now) {
         if (param.getId() != null && !param.getId().isEmpty()) {
             // 更新：必须带 userId 归属条件，防止改到别人的日记
             diary.setId(param.getId());
@@ -222,17 +243,6 @@ public class DiaryServiceImpl implements DiaryService {
                 log.warn("日记保存成功但草莓奖励失败 userId={} diaryId={}", userId, diary.getId(), e);
             }
         }
-
-        // 情绪分析：仅普通日记异步跑（结果落库供次日对话/周月汇总）；梦境不进白天情绪统计
-        if (!"dream".equals(diary.getType())) {
-            analyzeEmotionAsync(userId, diary.getId(), content);
-        }
-
-        // 保存成功后异步提取记忆：日记是单边内容，走专门的日记提取规则（不再传空 aiReply 套对话模式）
-        memoryService.extractDiaryAsync(userId, content);
-
-        // 日记分片 + 向量化，进 RAG 知识库（异步，不阻塞保存）
-        memoryService.chunkDiary(userId, diary.getId(), diary.getTitle(), content);
 
         return Result.success(diary.getId());
     }
@@ -348,15 +358,7 @@ public class DiaryServiceImpl implements DiaryService {
     @Override
     public Result delete(String diaryId) {
         String userId = UserThreadLocal.get().getId();
-        com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Diary> wrapper =
-                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<>();
-        wrapper.eq(Diary::getId, diaryId);
-        wrapper.eq(Diary::getUserId, userId);
-        int rows = diaryMapper.delete(wrapper);
-        if (rows > 0) {
-            // 日记本体删掉后同步清分片；否则已删内容仍会被 RAG 召回
-            memoryService.deleteDiaryChunks(userId, diaryId);
-        }
+        diaryWrites.delete(userId, diaryId);
         return Result.success(null);
     }
 
@@ -1183,13 +1185,14 @@ public class DiaryServiceImpl implements DiaryService {
             logEntity.setFeatherTriggered(featherTriggered);
             logEntity.setFirstDeltaMs(firstDeltaMsVal);
             logEntity.setTotalMs((int)(System.currentTimeMillis() - t0));
-            chatLogService.write(logEntity);
+            Long replyId = chatLogService.writeReply(logEntity);
 
             // —— 收尾事件（sessionId/turnId 回传给前端，后续请求带回来） ——
             try {
                 sseEvent(response, "done",
                         "{\"emotion\":\"" + emotionOut[0] + "\",\"label\":\"" + emotionOut[0] + "\"" +
                         ",\"len\":" + finalText.length() +
+                        (replyId == null ? "" : ",\"replyId\":\"" + replyId + "\"") +
                         ",\"sessionId\":\"" + replySessionId + "\",\"turnId\":" + turnId +
                         ",\"firstDeltaMs\":" + firstDeltaMsVal +
                         ",\"totalMs\":" + (System.currentTimeMillis() - t0) + "}");

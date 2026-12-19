@@ -1,4 +1,9 @@
 (function() {
+    diarySessionToken = localStorage.getItem('token');
+    if (!diarySessionToken || diarySessionToken === 'dev-bypass') {
+        location.replace('login.html');
+        return;
+    }
     // ===== Celeste 日记本（红书封面 + 单页内页） =====
     const BOOK_PAGES = [
         { src: 'Atlases/Journal/cover.png', cover: true, fields: [] },
@@ -34,45 +39,9 @@
                 node.style.width = (f.w * 100) + '%';
                 node.style.height = ((f.h || .04) * 100) + '%';
             };
-            let node;
-            if (f.kind === 'area' || f.kind === 'line') {
-                node = document.createElement(f.kind === 'area' ? 'textarea' : 'input');
-                pos(node);
-                if (f.ph) node.placeholder = f.ph;
-                if (!f.id) {
-                    node.value = localStorage.getItem(key) || '';
-                    node.addEventListener('input', () => localStorage.setItem(key, node.value));
-                }
-            } else if (f.kind === 'grid') {
-                node = document.createElement('div');
-                node.className = 'gridzone';
-                pos(node);
-                node.style.gridTemplateColumns = 'repeat(' + f.cols + ',1fr)';
-                node.style.gridTemplateRows = 'repeat(' + f.rows + ',1fr)';
-                const saved = JSON.parse(localStorage.getItem(key) || '[]');
-                for (let i = 0; i < f.cols * f.rows; i++) {
-                    const cell = document.createElement('i');
-                    if (saved.includes(i)) cell.classList.add('on');
-                    cell.addEventListener('click', () => {
-                        cell.classList.toggle('on');
-                        const on = [...node.children].map((c, ci) => c.classList.contains('on') ? ci : -1).filter(v => v >= 0);
-                        localStorage.setItem(key, JSON.stringify(on));
-                    });
-                    node.appendChild(cell);
-                }
-            } else if (f.kind === 'cols') {
-                node = document.createElement('div');
-                node.style.cssText = 'position:absolute; display:flex; gap:1.5%;';
-                pos(node);
-                for (let i = 0; i < f.n; i++) {
-                    const inp = document.createElement('input');
-                    inp.style.cssText = 'flex:1; position:static; width:auto; height:100%; border:none; outline:none; background:transparent; font:inherit; color:rgba(64,58,66,.92); caret-color:#e6517c;';
-                    if (f.phs && f.phs[i]) inp.placeholder = f.phs[i];
-                    inp.value = localStorage.getItem(key + '-' + i) || '';
-                    inp.addEventListener('input', () => localStorage.setItem(key + '-' + i, inp.value));
-                    node.appendChild(inp);
-                }
-            }
+            const node = document.createElement(f.kind === 'area' ? 'textarea' : 'input');
+            pos(node);
+            if (f.ph) node.placeholder = f.ph;
             if (f.id) node.id = f.id;
             node.dataset.tk = key;
             el.appendChild(node);
@@ -85,6 +54,10 @@
         dotsBox.appendChild(d);
     });
     dotsBox.children[0].classList.add('on');
+    const cancelEdit = document.getElementById('cancelDiaryEdit');
+    const draft = mountDiaryDraft(bookEl, document.getElementById('draftStatus'), cancelEdit);
+    let detectionSnapshot = null;
+    window.readCurrentDiaryText = () => draft.current() ? (detectionSnapshot || draft.text()) : '';
     // ===== 日记图案：每写一篇日记多一个，7 个 Celeste 图标按固定顺序 =====
     const JOURNAL_STAMPS = ['farewell', 'flag', 'goldberry', 'goldheart', 'heart', 'cassettes', 'assist'];
     // 署名是「当前登录用户」的身份，不是每日文案的一部分。
@@ -100,7 +73,7 @@
         api('/users/currentUser', 'GET', null, 4000).then(function (res) {
             const d = res && res.success ? res.data : null;
             const n = d && (d.nickname || d.account);
-            if (!n) return;
+            if (!n || !draft.current()) return;
             const v = String(n).trim();
             localStorage.setItem('nickname', v);
             const cover = document.querySelector('.cover-pc-to .name');
@@ -510,6 +483,7 @@
 
     // 退出页面时把当前情绪写入共享存储（与 roundtable 共用，sing 页按 ts 取最新）
     window.addEventListener('pagehide', () => {
+        if (!draft.current()) return;
         try {
             localStorage.setItem('madeline_emotion', JSON.stringify({
                 emotion: currentEmotion || '默认', source: 'diary', ts: Date.now()
@@ -628,7 +602,7 @@
      * 不等句号/逗号就开始逐字显示，实现真正的实时感。
      * 返回 { append(text), finish(), done }；append 可在打字过程中随时追加。
      */
-    function startStreamingMadeline(emotion) {
+    function startStreamingMadeline(emotion, onRow) {
         emotion = moodLabel(emotion);
         // Badeline 替班：不占用 Madeline 的对话框与历史，收完流后整段交给她自己的对话框
         if (PM_BADELINE_STANDIN) {
@@ -692,6 +666,7 @@
             let rowActive = true;        // 当前是否已有气泡行承接本段；溢出后空白留给下一段，先冻结上一行
             const newRow = (emo) => {
                 const r = newMadelineRow(emo);
+                onRow?.(r.bubble.parentElement);
                 histBubble = r.bubble; avImg = r.avImg; rowAvatar = r.avImg;
                 if (window.TextFx) { TextFx.set(histBubble, ''); histBubble.classList.add('tfx-typing'); }
                 else histBubble.textContent = '';
@@ -1001,6 +976,7 @@
         } catch (e) { return []; }
     }
     function saveChatLog() {
+        if (!draft.current()) return;
         try { localStorage.setItem(chatLogStorageKey(), JSON.stringify(chatLog.slice(-CHAT_LOG_MAX))); } catch (e) { /* 隐私模式静默降级 */ }
     }
     function ensureChatLogLoaded() {
@@ -1221,7 +1197,7 @@
     // agent 流式：POST /agent/madeline/stream，事件帧 step/emotion/delta/result/done/error
     async function runAgentStream(text) {
         const token = localStorage.getItem('token');
-        const resp = await fetch(BASE_URL + '/agent/madeline/stream', {
+        const resp = await apiFetch('/agent/madeline/stream', {
             method: 'POST',
             headers: Object.assign(
                 { 'Content-Type': 'application/json' },
@@ -1685,23 +1661,15 @@
 
     async function detectImportantDateToday() {
         const today = new Date();
-        const key = 'importantDateToday';
-        try {
-            const c = JSON.parse(localStorage.getItem(key) || 'null');
-            if (c && c.date === today.toDateString()) return c.title || null;
-        } catch (e) {}
-        let title = null;
-        try {
-            const list = await loadMemoryList();
-            for (const m of list) {
-                const text = String((m && m.content) || '');
-                const word = IMPORTANT_WORDS.find(w => text.indexOf(w) !== -1);
-                if (!word) continue;
-                if (datesInText(text, m.createDate).some(d => sameMonthDay(d, today))) { title = word; break; }
-            }
-        } catch (e) {}
-        try { localStorage.setItem(key, JSON.stringify({ date: today.toDateString(), title: title || '' })); } catch (e) {}
-        return title;
+        // 复用当前页面的记忆请求，避免换号后沿用其他账号的日期判断。
+        const list = await loadMemoryList();
+        if (!draft.current()) return null;
+        for (const memory of list) {
+            const text = String(memory?.content || '');
+            const word = IMPORTANT_WORDS.find(w => text.includes(w));
+            if (word && datesInText(text, memory.createDate).some(d => sameMonthDay(d, today))) return word;
+        }
+        return null;
     }
     // 页面一加载就预热，避免每日明信片为了等结果而延迟开场
     let importantDatePromise = null;
@@ -1721,7 +1689,7 @@
 
         // ch6：今天是 RAG 记忆里的重大日期；ch1：第一次收到明信片；其余沿用 csides
         // 等记忆接口最多 350ms：它只是决定用哪套音效，不该让开场动画站在它后面。
-        // 超时就用默认那套，后台那次请求仍然会跑完并落到 localStorage，下次进页面直接命中。
+        // 超时使用默认动画，当前页仍可复用这次记忆请求。
         const important = await withDeadline(warmImportantDate(), 350, null);
         const firstEver = !localStorage.getItem('postcardDate');
         const pair = important ? 'ch6' : (firstEver ? 'ch1' : 'csides');
@@ -1896,6 +1864,7 @@ function inferReplyEmotion(text) {
     }
     
     function subscribeProactiveStream() {
+        if (!BASE_URL || !draft.current()) return;
         const token = localStorage.getItem('token');
         if (!token) return;
         
@@ -2198,6 +2167,7 @@ function inferReplyEmotion(text) {
         };
 
         // —— 流式：POST + SSE（text/event-stream），按事件帧解析；情绪走 emotion 事件，正文走 delta ——
+        let feedbackRow, replyMeta;
         let streamer = null;
         try {
             const token = localStorage.getItem('token');
@@ -2258,7 +2228,7 @@ function inferReplyEmotion(text) {
             companionState.preRunAbort = abortCtrl;
             companionState.abortOwner = 'madeline';   // 打断/继续派回这一轮的主人
 
-            const resp = await fetch(BASE_URL + '/diary/companion/stream', {
+            const resp = await apiFetch('/diary/companion/stream', {
                 method: 'POST',
                 headers: Object.assign(
                     { 'Content-Type': 'application/json' },
@@ -2321,6 +2291,9 @@ function inferReplyEmotion(text) {
                         // v1 扩展：提取 sessionId/turnId 存回
                         try {
                             const doneData = JSON.parse(data);
+                            if (doneData.replyId && doneData.sessionId && !doneData.silent) {
+                                replyMeta = { replyId: doneData.replyId, sessionId: doneData.sessionId };
+                            }
                             if (doneData.sessionId) {
                                 companionState.sessionId = doneData.sessionId;
                                 localStorage.setItem('diaryChatSessionId', doneData.sessionId);
@@ -2347,7 +2320,7 @@ function inferReplyEmotion(text) {
                         raw += cleanText;
                         // 第一个 delta 到达就启动流式说话器（不等句号）
                         if (!streamer) {
-                            streamer = startStreamingMadeline(emotion);
+                            streamer = startStreamingMadeline(emotion, row => { feedbackRow = row; });
                             firstSpoken = true;
                         }
                         if (cleanText) streamer.append(cleanText);
@@ -2382,7 +2355,7 @@ function inferReplyEmotion(text) {
                         afterSeq: String(lastSeq)
                     });
                     if (replayTurnId !== null) q.set('turnId', String(replayTurnId));
-                    const rr = await fetch(BASE_URL + '/diary/companion/stream/replay?' + q.toString(), {
+                    const rr = await apiFetch('/diary/companion/stream/replay?' + q.toString(), {
                         headers: token ? { 'Authorization': token } : {}
                     });
                     if (rr.ok && rr.body) {
@@ -2441,6 +2414,9 @@ function inferReplyEmotion(text) {
             if (streamer) {
                 streamer.finish();
                 await streamer.done;
+                if (replyMeta && feedbackRow?.isConnected && draft.current()) {
+                    attachReplyFeedback(feedbackRow, replyMeta);
+                }
             }
             // 整段去重记录（流式显示已实时，这里只做记忆防复读）
             const fullText = raw.trim();
@@ -2666,7 +2642,7 @@ function inferReplyEmotion(text) {
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && companionState.isAiPending) {
             const token = localStorage.getItem('token');
-            fetch(BASE_URL + '/diary/companion/stream', {
+            apiFetch('/diary/companion/stream', {
                 method: 'POST',
                 headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { 'Authorization': token } : {}),
                 body: JSON.stringify({
@@ -2683,36 +2659,43 @@ function inferReplyEmotion(text) {
         }
     });
 
-    // v1 扩展：Madeline 消息 append 后追加 👍👎 反馈按钮（动态创建，不新建 DOM 元素到 HTML）
-    const origAddMadeline = addMadelineMessage;
-    window.addMadelineMessage = function(text, emotion, forceGameDialog) {
-        const spoken = origAddMadeline(text, emotion, forceGameDialog);   // 队列 Promise：必须返回，await 才等于「等这句说完」
-        // 给最后一条 Madeline 消息追加反馈按钮（等 DOM 渲染完）
-        setTimeout(() => {
-            const rows = document.querySelectorAll('.madeline-message-row');
-            const lastRow = rows[rows.length - 1];
-            if (!lastRow || lastRow.dataset.v1Feedback === '1') return;
-            lastRow.dataset.v1Feedback = '1';
-            const feedbackDiv = document.createElement('div');
-            feedbackDiv.style.cssText = 'float:right;font-size:12px;margin-top:4px;';
-            feedbackDiv.innerHTML = '<span style="cursor:pointer;margin-right:8px;opacity:.5">👍</span><span style="cursor:pointer;opacity:.5">👎</span>';
-            feedbackDiv.querySelectorAll('span').forEach((el, i) => {
-                el.addEventListener('click', () => {
-                    const fb = i === 0 ? '👍' : '👎';
-                    el.parentElement.querySelectorAll('span').forEach(s => s.style.opacity = s === el ? '1' : '.25');
-                    const token = localStorage.getItem('token');
-                    // 后端 feedback 接口（轻量实现：直接写 diary_chat_log.user_feedback）
-                    fetch(BASE_URL + '/diary/companion/feedback', {
+    function attachReplyFeedback(row, reply) {
+        const group = document.createElement('div');
+        const status = document.createElement('span');
+        status.setAttribute('role', 'status');
+        let busy = false;
+        for (const feedback of ['👍', '👎']) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = feedback;
+            button.setAttribute('aria-label', feedback === '👍' ? '有帮助' : '没帮助');
+            button.setAttribute('aria-pressed', 'false');
+            button.onclick = async () => {
+                if (busy || !draft.current() || button.getAttribute('aria-pressed') === 'true') return;
+                busy = true;
+                status.textContent = '';
+                try {
+                    const res = await apiFetch('/diary/companion/feedback', {
                         method: 'POST',
-                        headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { 'Authorization': token } : {}),
-                        body: JSON.stringify({ sessionId: companionState.sessionId, feedback: fb })
-                    }).catch(() => {});
-                });
-            });
-            lastRow.appendChild(feedbackDiv);
-        }, 50);
-        return spoken;
-    };
+                        headers: { 'Content-Type': 'application/json', Authorization: localStorage.getItem('token') },
+                        body: JSON.stringify({ ...reply, feedback })
+                    });
+                    if (!res.ok || !(await res.json()).success) throw new Error();
+                    for (const item of group.querySelectorAll('button')) {
+                        item.setAttribute('aria-pressed', String(item === button));
+                        item.style.opacity = item === button ? '1' : '.4';
+                    }
+                } catch {
+                    status.textContent = '未保存，请重试';
+                } finally {
+                    busy = false;
+                }
+            };
+            group.appendChild(button);
+        }
+        group.appendChild(status);
+        row.appendChild(group);
+    }
     // ===== 保存特效：帧动画出现在日记本右下角 =====
     const SAVE_FRAMES = [];
     for (let i = 0; i <= 20; i++) {
@@ -2743,7 +2726,6 @@ function inferReplyEmotion(text) {
             img.style.cssText = 'position:absolute; bottom:8%; right:15%; width:110px; height:110px; z-index:10; cursor:pointer; image-rendering:pixelated;';
             img.addEventListener('click', function() {
                 if (contentInput && contentInput.value.trim()) {
-                    playSaveAnimation();
                     saveDiary();
                 }
             });
@@ -2862,74 +2844,62 @@ function inferReplyEmotion(text) {
         refreshShopUI();
     }
     // ===== 保存日记（含最终分析 + 状态重置） =====
-    async function saveDiary() {
+    async function respondToSave(title, content) {
+        // 总结和动画独立于保存确认；模型超时不能卡住下一次保存。
+        const sum = await api('/diary/summary', 'POST', { title, content }, 30000);
+        if (!draft.current() || !sum?.success || !sum.data?.message) return;
+        const emotion = sum.data.emotion || '默认';
+        await addMadelineMessage(sum.data.message, emotion);
+        if (draft.current() && window.featherTrigger?.isBadMood(emotion)) {
+            window.featherTrigger.requestFromSave(emotion);
+        }
+    }
 
+    let savingDiary = false;
+    async function saveDiary() {
+        if (savingDiary || !draft.current()) return;
         const title = titleInput.value.trim();
         const content = contentInput.value.trim();
         if (!content) { showToast('写点什么再保存吧~', 'error'); return; }
+        const sent = draft.beginSave();
+        if (!sent) return;
+        const payload = sent.payload;
+        savingDiary = true;
+        cancelEdit.disabled = true;
         if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
 
-        playSaveAnimation();
-
+        let confirmed = false;
         try {
-            const extras = [];
-            for (let i = 0; i < localStorage.length; i++) {
-                const k = localStorage.key(i);
-                if (k && k.indexOf('jbook-') === 0) {
-                    const v = (localStorage.getItem(k) || '').trim();
-                    if (v && v.indexOf('[') !== 0) extras.push(v);
-                }
-            }
-            const payload = { title: title || '无题', content: extras.length ? content + '\n\n' + extras.join('\n') : content };
-            if (editingDiaryId) payload.id = editingDiaryId;
-            const res = await api('/diary', 'POST', payload);
+            const res = await api('/diary', 'POST', payload, 30000);
+            if (!draft.current()) return;
             if (res.success) {
+                confirmed = true;
+                draft.acknowledge(sent, res.data);
+                playSaveAnimation();
+                showToast(payload.id ? '更新成功！' : '保存成功！', 'success');
                 companionState.lastAnalyzedText = '';
                 companionState.lastAnalyzedLen = 0;
                 companionState.emotionHistory = [];
                 updateThemeByEmotion('默认');
-
-                // 保存后只由 summary 负责开口，不再触发 companion 流式反应（避免同一篇日记被 Madeline 说两遍）
-                let summarySpoken = null;
-                let summaryEmotion = '默认';
-                try {
-                    const sumRes = await api('/diary/summary', 'POST', { title: title, content: content });
-                    if (sumRes && sumRes.success && sumRes.data && sumRes.data.message) {
-                        summaryEmotion = sumRes.data.emotion || '默认';
-                        summarySpoken = addMadelineMessage(sumRes.data.message, summaryEmotion);
-                    }
-                } catch (e) {}
-                if (summarySpoken) { try { await summarySpoken; } catch(e) {} }
-                // 坏情绪仍走金羽毛（原来挂在 companion 流式反应结束时，现在跟 summary 的情绪走）
-                if (window.featherTrigger && window.featherTrigger.isBadMood(summaryEmotion)) {
-                    window.featherTrigger.requestFromSave(summaryEmotion);
-                }
-
-                // 保存后立刻触发一次主动冒泡，让 Madeline 基于刚写的日记开口
+                respondToSave(title, content).catch(() => {});
                 setTimeout(() => {
-                    if (typeof proactiveBubble === 'function') {
-                        proactiveBubble();
-                    }
+                    if (draft.current() && typeof proactiveBubble === 'function') proactiveBubble();
                 }, 2000);
-
-                showToast(editingDiaryId ? '更新成功！' : '保存成功！', 'success');
 
                 // ---- 困境检测 → 生成课件写进 berryos 桌面格子 ----
                 // 节流：同一次保存只触发一次；日记页不弹、不加载播放器，只把结果写进缓存
                 if (window.BerryDetect && window.BerryPPTGen && !window._pptTriggeredThisSession) {
                     window._pptTriggeredThisSession = true;
-                    // 保存成功当下先把正文快照下来：下面会清空 jbook-* 草稿，
-                    // 4 秒后的检测只能读这份快照，否则恒读到空文本。
-                    window._pptDiarySnapshot = payload.content;
+                    detectionSnapshot = payload.content;
                     setTimeout(async function () {
                         try {
-                            await window.BerryPPTGen.triggerAndGenerate();
+                            if (draft.current()) await window.BerryPPTGen.triggerAndGenerate();
                         } catch (e) { /* 失败不打断保存流程 */ }
-                        finally { window._pptDiarySnapshot = null; }  // 检测消费完即清，刷新页面自然不存在
-                    }, 4000);  // 等 Madeline 反馈 + 金羽毛流程跑完，再异步检查
+                        finally { detectionSnapshot = null; }
+                    }, 4000);
                 }
                 pmCelebrate();
-                if (!editingDiaryId) {
+                if (!payload.id) {
                     const saveCnt = parseInt(localStorage.getItem('diarySaveCount') || '0') + 1;
                     localStorage.setItem('diarySaveCount', String(saveCnt));
                     syncBerryBalance();
@@ -2938,23 +2908,18 @@ function inferReplyEmotion(text) {
                     renderCoverStamps();
                 }
                 onSaveStreak();
-                editingDiaryId = null;
-                titleInput.value = '';
-                contentInput.value = '';
-
-                for (let i = localStorage.length - 1; i >= 0; i--) {
-                    const k = localStorage.key(i);
-                    if (k && k.indexOf('jbook-') === 0) localStorage.removeItem(k);
-                }
-                document.querySelectorAll('#journalBook input:not(#titleInput), #journalBook textarea:not(#contentInput)').forEach(n => n.value = '');
             } else {
+                draft.failed();
                 showToast(res.msg || '保存失败', 'error');
             }
         } catch (e) {
+            if (!confirmed && draft.current()) draft.failed();
             console.error('保存流程异常:', e);
-            showToast('网络错误', 'error');
+        } finally {
+            savingDiary = false;
+            cancelEdit.disabled = false;
+            if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'SAVE'; }
         }
-        if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'SAVE'; }
     }
     if (saveBtn) saveBtn.addEventListener('click', saveDiary);
     // 按钮已移除，Ctrl+S 保存
@@ -4156,7 +4121,6 @@ function inferReplyEmotion(text) {
 
 
     // ===== 主线2：回忆书架 =====
-    let editingDiaryId = null;
     const shelfBtn = document.createElement('button');
     shelfBtn.id = 'shelfBtn';
     // Deleted:shelfBtn.textContent = '📚 回忆书架';
@@ -4274,10 +4238,7 @@ function inferReplyEmotion(text) {
         if (card) shelfShowDetail(+card.dataset.i);
     });
     shelfDetail.querySelector('.sd-edit').addEventListener('click', () => {
-        if (!shelfCur) return;
-        editingDiaryId = shelfCur.id;
-        titleInput.value = shelfCur.title || '';
-        contentInput.value = shelfCur.content || '';
+        if (!shelfCur || savingDiary || !draft.openEntry(shelfCur)) return;
         shelfPanel.classList.remove('open');
         addMadelineMessage('我把那一页翻开放好了，改完记得保存哦。', '可爱');
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -4296,12 +4257,6 @@ function inferReplyEmotion(text) {
     });
 
     (async function init() {
-        if (!localStorage.getItem('token')) {
-            alert('请先登录');
-            location.href = 'login.html';
-            return;
-        }
-
         // BGM
         const bgmPlayer = document.getElementById('bgmPlayer');
         applyBerryBgm();
@@ -4380,17 +4335,15 @@ function inferReplyEmotion(text) {
         showQuickInput(true);
 
         const editId = new URLSearchParams(location.search).get('edit');
-        if (editId) {
+        if (editId && await draft.ready) {
             history.replaceState(null, '', 'diary.html');
-            api('/diary/list?page=1&pageSize=50&type=day', 'GET').then(r => {
-                if (r.success && r.data && Array.isArray(r.data.list)) {
-                    const d = r.data.list.find(x => String(x.id) === String(editId));
-                    if (d) {
-                        editingDiaryId = d.id;
-                        titleInput.value = d.title || '';
-                        contentInput.value = d.content || '';
-                        badelineSay('从书架翻出来啦，改完记得 SAVE 哦。');
-                    }
+            api('/diary/detail?diaryId=' + encodeURIComponent(editId), 'GET').then(r => {
+                if (!draft.current()) return;
+                const entry = r.success && r.data;
+                if (!entry || String(entry.id) !== editId || entry.type === 'dream') {
+                    showToast('暂时无法打开这篇日记', 'error');
+                } else if (!savingDiary && draft.openEntry(entry)) {
+                    badelineSay('从书架翻出来啦，改完记得 SAVE 哦。');
                 }
             });
         }
@@ -4547,33 +4500,6 @@ function inferReplyEmotion(text) {
             setTimeout(() => addMadelineMessage(egg.l[Math.floor(Math.random() * egg.l.length)], egg.e), 2500);
         })();
 
-
-    // ===== 迭代7：道别 =====
-    const farewellLines = ['下次见啦，我把你没写完的部分收好了。', '别担心，这一页我替你记着呢。', '去忙吧，山在这里，我也在这里。'];
-    window.addEventListener('beforeunload', () => {
-        const t = titleInput.value.trim();
-        const c = contentInput.value.trim();
-        if (c) {
-            localStorage.setItem('diaryUnsaved', JSON.stringify({ t: t, c: c }));
-            localStorage.setItem('diaryFarewell', farewellLines[Math.floor(Math.random() * farewellLines.length)]);
-        }
-    });
-    const _fw = localStorage.getItem('diaryFarewell');
-    const _unsaved = localStorage.getItem('diaryUnsaved');
-    if (_fw) {
-        localStorage.removeItem('diaryFarewell');
-        addMadelineMessage(_fw, '可爱');
-    }
-    if (_unsaved) {
-        localStorage.removeItem('diaryUnsaved');
-        try {
-            const u = JSON.parse(_unsaved);
-            if (!contentInput.value.trim() && u.c) {
-                titleInput.value = u.t || '';
-                contentInput.value = u.c;
-            }
-        } catch (e) { }
-    }
 
     const idleCareLines = ['还在吗？…我先坐着等你。', '慢慢来，我不催你。', '要是累了，就歇一会儿再写。'];
     let lastIdleCare = 0;

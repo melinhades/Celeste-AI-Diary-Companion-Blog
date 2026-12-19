@@ -229,7 +229,7 @@
 
   <script src="js/lib/sfx.js?v=20261109a"></script>
   <script src="js/celeste-hair.js?v=20261109a"></script>
-  <script src="js/celeste-character.js?v=20261118a"></script>
+  <script src="js/celeste-character.js?v=20261215b"></script>
   <script src="js/bird-motion.js?v=20261120a"></script>
   <script src="js/page-loading.js?v=20261107b"></script>
   <script>
@@ -408,7 +408,9 @@
     // 身体盒探针用的实心体：额外把跳板算进去（站在跳板上时脚下也算有地板，不该播 edge）
     const RECTS = WALLS.concat(JTS.map(j => ({ x: j.x, y: j.y, w: j.w, h: 8 })));
     // 严格物理阻挡：返回被撞墙面的 x，null = 没撞（签名对齐 celeste-character 的 wallCollideFn）
-    function wallCollideFn(px, feetY, dir) {
+    function wallCollideFn(edgeX, feetY, dir) {
+      // 引擎已经加上半宽；转回中心再算身体盒，避免离墙 4px 就被吸过去。
+      const px = edgeX - dir * HALF_W;
       const top = feetY - BODY_H;
       for (let i = 0; i < WALLS.length; i++) {
         const b = WALLS[i];
@@ -1671,6 +1673,7 @@
       };
       m.vx = 0; m.vy = 0;
       m.setState(CelesteCharacter.ST.Normal);
+      m.clearBufferedInput(); m.clearRemainder();
       m.sprite.play('idle');
       // 变形期仍是 HairCount=4 / 普通发色；0.42s 才切 7 + 飞行色
       m.hair.rigid = true;
@@ -2242,6 +2245,9 @@
     function respawn() {
       // 手动重来：若正在泡泡运送，立即打断（不跑落地演出）
       if (m) m.cancelCassetteFly();
+      m.resetMovementInput();
+      m.setState(CelesteCharacter.ST.Normal);
+      jumpEdge = dashEdge = false;
       // 飞行中坠落/重来：静默收掉星飞并清空跟随轨迹（草莓/水母不结算、不清空）
       endFly(true);
       heldJelly = null;                        // 手上的水母留在原地（不结算、不回收）
@@ -2336,7 +2342,7 @@
         jumpHeld: !!keys[' '] || !!keys['c'],
         jumpPressed: jumpEdge,
         grabHeld: !!(keys['shift'] || keys['z']),
-        dashPressed: dashEdge,
+        dashPressed: dashEdge, dashHeld: !!(keys['x'] || keys['k']),
         aimX: (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0),
         aimY: (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0)
       };
@@ -2406,7 +2412,7 @@
         feetPrev = y;
         m.ducking = false; m.fastJump = false; m.scaleX = m.scaleY = 1;
         m.maxFall = 160; m.highestAirY = y; m.varJumpTimer = 0;
-        m.jumpGraceTimer = 0; m.jumpBufferTimer = 0; m.sprite.play('idle');
+        m.resetMovementInput(); m.sprite.play('idle');
         // 角色引擎自己的状态（冲刺/爬墙）也要回位，否则连跑测试会互相污染
         m.setState(CelesteCharacter.ST.Normal);
         m.holdSlowFall = false; m.holdCannotDuck = false;
@@ -2444,9 +2450,14 @@
         (m.constructor && m.constructor.name) + ' ' + (m.wallCollideFn === wallCollideFn));
 
       // 墙体几何：x=-80..-64 / y=-56..-40 的 16×16 浮块（BLOCK_RECTS[0]）
-      log('墙体探测左面 -80', wallAtFn(-84, -50, 1) === -80 && wallCollideFn(-82, -50, 1) === -80
-        && wallCollideFn(-90, -50, 1) === null,
-        [wallAtFn(-84, -50, 1), wallCollideFn(-82, -50, 1), wallCollideFn(-90, -50, 1)].join(' / '));
+      log('墙体两侧按前缘检测', wallAtFn(-84, -50, 1) === -80 &&
+        wallCollideFn(-79, -50, 1) === -80 && wallCollideFn(-82, -50, 1) === null &&
+        wallCollideFn(-65, -50, -1) === -64 && wallCollideFn(-62, -50, -1) === null);
+      reset(-87, -46); m.onGround = false;
+      step(1, { right: true });
+      log('首帧不足半像素保留余量', m.x === -87 && m.remainder.x > 0 && m.vx > 0, m.remainder.x);
+      step(1, { right: true });
+      log('走近浮块不提前吸墙', m.x === -86 && m.vx > 0, m.x);
 
       // 左墙：贴同一浮块右面（世界 x=-64）向左抓 → StClimb。
       // 旧版 wallAtFn 的右边界用 >=，贴左墙时探针 x 恰好等于 b.x+b.w 被丢弃，左侧墙全部抓不住。
@@ -2833,6 +2844,8 @@
       // 墙：严格阻挡（物理 / 冲刺角修正）+ 宽容贴墙（爬墙 / 墙跳 / 墙滑）
       m.setWallCollideFn(wallCollideFn);
       m.setWallAt(wallAtFn);
+      m.setSolidPoint((x, y) => WALLS.some(b =>
+        x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h));
       m.setCeiling(ceilingY);             // 头部碰撞（原作 OnCollideV 的 Speed.Y < 0 分支）
       m.setBodySolid(bodySolidFn);        // push / edge / edgeBack / dangling 的身体盒探针
       m.onLand = vy => { if (vy >= 80) spawnDust(m.x, m.y, 8); };
@@ -2892,12 +2905,13 @@
           render();
         }, 40);
       } else {
-        let last = 0, renderAcc = 0;
+        const advance = CelesteCharacter.createFixedStep(tick);
+        let last = null, renderAcc = 0;
         const chatEl = document.getElementById('chatContainer');
         (function frame(ts) {
-          const dt = last ? Math.min((ts - last) / 1000, 0.05) : 1 / 60;
+          const dt = last !== null ? Math.min((ts - last) / 1000, 0.05) : 1 / 60;
           last = ts;
-          tick(dt);
+          advance(dt);
           // 聊天卡展开时背景场景降到 30fps：仍会动，但把合成/滤镜的算力
           // 让给输入与消息滚动；收起聊天后恢复满帧
           const chatOpen = !!chatEl && !chatEl.classList.contains('chat-hidden');
@@ -2907,7 +2921,7 @@
             render();
           }
           requestAnimationFrame(frame);
-        })(0);
+        })(performance.now());
       }
       // 首帧已经画进 #scene 了，再等两帧让它提交，然后把统一加载层淡掉
       requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -2918,13 +2932,13 @@
     main();
   })();
   </script>
-  <script src="js/api.js?v=20261201a"></script>
+  <script src="js/api.js?v=20261218a"></script>
   <script src="js/auth.js?v=20261104a"></script>
   <script src="js/felt-piano.js?v=20261003"></script>
   <script src="js/vue.global.prod.js?v=20261008a"></script>
   <script src="js/badeline-crawlout.js?v=20261107b"></script>
-<script src="js/messages.js?v=20261120a"></script>
-<script src="js/memorial-multiplayer.js?v=20261109a"></script>
+<script src="js/messages.js?v=20261218a"></script>
+<script src="js/memorial-multiplayer.js?v=20261218a"></script>
   <script src="js/seed.js?v=20261109b"></script>
   <script>
     // v-cloak 兜底：Vue 挂载后由这里清掉，避免面板一直隐藏

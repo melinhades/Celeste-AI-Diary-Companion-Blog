@@ -8,12 +8,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
 
-/**
- * Madeline 日记多轮反应 · 全链路日志写入（每轮必写，不可省略）
- * <p>
- * 设计：每轮 companionStream 收尾时调用 write()，异步落库（@Async 或新 Thread）；
- * 所有字段在 companionStream 内部各步骤填充，本类只负责接收并批量写。
- */
+/** Streamed replies need a persisted ID before done. Other logs can be written asynchronously. */
 @Component
 @Slf4j
 public class DiaryChatLogService {
@@ -44,22 +39,17 @@ public class DiaryChatLogService {
         );
     }
 
-    /**
-     * 按 sessionId 找到本用户最后一条日志写反馈（不依赖 logId，前端只带 sessionId 更稳）。
-     * 必须带 userId 过滤：sessionId 可被猜到/复用，不能借此改到他人的日志。
-     */
-    public void recordFeedbackBySession(String userId, String sessionId, String feedback) {
-        DiaryChatLog last = logMapper.selectOne(
-                new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<DiaryChatLog>()
-                        .eq("user_id", userId)
-                        .eq("session_id", sessionId)
-                        .orderByDesc("id")
-                        .last("LIMIT 1")
-        );
-        if (last != null && last.getUserFeedback() == null) {
-            last.setUserFeedback(feedback);
-            last.setCreatedAt(LocalDateTime.now());
-            logMapper.updateById(last);
+    public Long writeReply(DiaryChatLog reply) {
+        try {
+            if (reply.getCreatedAt() == null) reply.setCreatedAt(LocalDateTime.now());
+            return logMapper.insert(reply) == 1 ? reply.getId() : null;
+        } catch (RuntimeException e) {
+            log.warn("Reply log unavailable: {}", e.getClass().getSimpleName());
+            return null;
         }
+    }
+
+    public boolean recordFeedback(String userId, String sessionId, long replyId, String feedback) {
+        return logMapper.rateReply(userId, sessionId, replyId, feedback) == 1;
     }
 }

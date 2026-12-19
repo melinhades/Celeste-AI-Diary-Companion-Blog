@@ -96,7 +96,7 @@
         const fd = new FormData();
         fd.append('image', file);
         showToast('Uploading...', 'info');
-        fetch(BASE_URL + '/upload', {
+        apiFetch('/upload', {
             method: 'POST',
             headers: { 'Authorization': localStorage.getItem('token') || '' },
             body: fd

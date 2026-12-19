@@ -41,8 +41,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -314,20 +312,20 @@ public class MemoryServiceImpl implements MemoryService {
     @Override
     @Async("aiExecutor")
     public void extractAsync(String userId, String userContent, String aiReply) {
-        doExtract(userId, PromptBuilder.memoryExtract(userContent, aiReply), "对话");
+        doExtract(userId, PromptBuilder.memoryExtract(userContent, aiReply), "对话", null);
     }
 
     @Override
     @Async("aiExecutor")
-    public void extractDiaryAsync(String userId, String diaryContent) {
+    public void extractDiaryAsync(String userId, String diaryId, String diaryContent) {
         if (diaryContent == null || diaryContent.trim().isEmpty()) return;
         // 日记可能较长，提取时只送前 1500 字（与情绪分析一致）
         String snippet = diaryContent.length() > 1500 ? diaryContent.substring(0, 1500) : diaryContent;
-        doExtract(userId, PromptBuilder.memoryExtractDiary(snippet), "日记");
+        doExtract(userId, PromptBuilder.memoryExtractDiary(snippet), "日记", diaryId);
     }
 
     /** 记忆提取公共流程：按 prompt 让 AI 抽 JSON → 入库 → 顺手向量化；任何失败都不影响主流程 */
-    private void doExtract(String userId, String prompt, String source) {
+    private void doExtract(String userId, String prompt, String source, String diaryId) {
         try {
             String json = aiClient.chat(
                     Arrays.asList(new AiMessage("user", prompt)), true, aiClient.getModel(), userId);
@@ -350,7 +348,9 @@ public class MemoryServiceImpl implements MemoryService {
                 // 顺手向量化（失败不影响记忆入库，下次 reindex 可补）
                 float[] vec = aiClient.embed(memory.getContent(), userId);
                 if (vec != null) memory.setEmbedding(JSON.toJSONString(vec));
-                memoryMapper.insert(memory);
+                memory.setSourceDiaryId(diaryId);
+                if (diaryId == null) memoryMapper.insert(memory);
+                else diaryWrites.replaceIfPresent(userId, diaryId, () -> memoryMapper.insert(memory));
             }
             // 这里不整片失效：新记忆是新 id，缓存里本来就没有它。
             // 摘整片只会让下一轮检索把上千行向量重新解析（400ms+），却什么都换不到。
@@ -432,25 +432,8 @@ public class MemoryServiceImpl implements MemoryService {
      */
     @Value("${rag.chunk.max-per-diary:24}")
     private int maxChunksPerDiary;
-    /** 同一篇日记的「替换分片 / 删除分片」互斥，固定数量避免锁对象无限增长 */
-    private static final Object[] DIARY_LOCKS = new Object[64];
-    /**
-     * 已删除日记的墓碑：拦住删除之后才被调度执行的异步分片任务。
-     * 日记 id 为插入时生成、永不复用，因此墓碑常驻进程内、不设过期——
-     * 一旦按时间过期，积压超过该时长的异步任务就会把已删日记的分片重新写回去。
-     * 条目数只与「删除过的日记数」同阶，每个仅一个 id 字符串。
-     */
-    private static final Set<String> DELETED_DIARIES = ConcurrentHashMap.newKeySet();
-
-    static {
-        for (int i = 0; i < DIARY_LOCKS.length; i++) {
-            DIARY_LOCKS[i] = new Object();
-        }
-    }
-
-    private static Object diaryLock(String diaryId) {
-        return DIARY_LOCKS[Math.floorMod(diaryId.hashCode(), DIARY_LOCKS.length)];
-    }
+    @Autowired
+    private DiaryWrites diaryWrites;
 
     @Override
     @Async("aiExecutor")
@@ -498,13 +481,12 @@ public class MemoryServiceImpl implements MemoryService {
                 }
             }
             // 阶段二：与删除互斥地替换；日记已删除则不再回写
-            synchronized (diaryLock(diaryId)) {
-                if (DELETED_DIARIES.contains(diaryId)) return;
+            diaryWrites.replaceIfPresent(userId, diaryId, () -> {
                 vectorStore.delete(VectorCollection.DIARY, userId, diaryId);
                 for (VectorRecord record : records) {
                     vectorStore.upsert(record);
                 }
-            }
+            });
         } catch (Exception e) {
             failed = true;
             log.error("日记分片失败, diaryId={}", diaryId, e);
@@ -515,17 +497,6 @@ public class MemoryServiceImpl implements MemoryService {
                 aiTraceRecorder.end(!failed, null);
             }
         }
-    }
-
-    @Override
-    public void deleteDiaryChunks(String userId, String diaryId) {
-        if (userId == null || diaryId == null) return;
-        synchronized (diaryLock(diaryId)) {
-            vectorStore.delete(VectorCollection.DIARY, userId, diaryId);
-            DELETED_DIARIES.add(diaryId);
-        }
-        // 行已经删了，缓存里那几个 id 再也不会被查到（检索是按库里查出的行去取向量），
-        // 留着只是占点内存，等 TTL 自然过期即可
     }
 
     /**

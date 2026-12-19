@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
         <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Patrick+Hand&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/chat-widget.css?v=20261025a">
-    <link rel="stylesheet" href="css/diary.css?v=20261201m">
+    <link rel="stylesheet" href="css/diary.css?v=20261218a">
     <link rel="stylesheet" href="css/text-fx.css?v=20261128b">
     <link rel="stylesheet" href="css/diary-inline.css?v=20261201a">
     <link rel="stylesheet" href="css/badeline-panel.css?v=20261128b">
@@ -100,6 +100,10 @@
     </div>
 
     <!-- 日记编辑区 -->
+    <div class="draft-controls">
+        <output id="draftStatus" aria-live="polite"></output>
+        <button type="button" id="cancelDiaryEdit" hidden>退出编辑</button>
+    </div>
     <div class="editor-wrapper">
         <img src="celeste-gui/journal.png" alt="Journal" style="display:block; margin:0 auto 6px auto; height:72px; filter:drop-shadow(0 0 6px rgba(255,235,59,0.4));" loading="lazy" decoding="async">
         <div id="journalStage">
@@ -108,8 +112,8 @@
         </div>
     </div>
 
-<script src="js/api.js?v=20261201a"></script>
-    <script src="js/lib/diaryApi.js?v=20261201a"></script>
+<script src="js/api.js?v=20261218a"></script>
+    <script src="js/lib/diaryApi.js?v=20261218a"></script>
     <script src="js/lib/sfx.js?v=20261109a"></script>
     <script src="js/badeline-voice.js?v=20261002b"></script>
     <script src="js/lib/emotion-map.js?v=20261108a"></script>
@@ -122,8 +126,9 @@
     
 <script src="js/snow-effect.js?v=20261106c"></script><script src="js/snow-bgm.js?v=20261106c"></script>
     <script src="js/lib/png-anim.js?v=20261109b"></script>
-    <script src="js/diary.js?v=20261203a"></script>
-    <script src="js/detect.js?v=20261107a"></script>
+    <script src="js/lib/diary-draft.js?v=20261218b"></script>
+    <script src="js/diary.js?v=20261218c"></script>
+    <script src="js/detect.js?v=20261218a"></script>
     <script src="js/diary-1.js?v=20261015a"></script>
     <script src="js/pptgen.js?v=20261107f"></script>
 <script src="js/vue.global.prod.js?v=20261008a"></script>

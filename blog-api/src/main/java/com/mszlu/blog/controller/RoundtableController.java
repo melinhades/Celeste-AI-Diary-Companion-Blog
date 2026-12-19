@@ -239,7 +239,13 @@ public class RoundtableController {
         response.setHeader("Cache-Control", "no-cache, no-transform");
 
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
-        session.getBus().subscribe(emitter, true);
+        synchronized (session) {
+            if (!owner && !session.isPublicVisible()) {
+                response.setStatus(403);
+                return null;
+            }
+            session.getBus().subscribe(emitter, !owner);
+        }
 
         // 回放：meta（含阵容，observer 标记）+ 最近 pulse + transcript 快照（回放事件带 replay 标记）
         try {
@@ -357,7 +363,13 @@ public class RoundtableController {
         if (!(value instanceof Boolean)) {
             return Result.fail(400, "缺少 public 布尔值");
         }
-        session.setPublicVisible((Boolean) value);
+        synchronized (session) {
+            if (Boolean.TRUE.equals(value) && !session.isPublicContextSafe()) {
+                return Result.fail(409, "背景未确认或含私人资料，无法公开");
+            }
+            session.setPublicVisible((Boolean) value);
+            if (!session.isPublicVisible()) session.getBus().closeObservers();
+        }
         return Result.success(Map.of("public", session.isPublicVisible()));
     }
 

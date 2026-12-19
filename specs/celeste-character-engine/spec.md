@@ -12,7 +12,7 @@
 
 **原版排除项已失效**：初版明确排除的冲刺（dash）、攀爬/抓取、墙面滑，以及「演示页无墙体几何，所以 push/edge/edgeBack 不进状态机」，在 v2 已全部实现（依据见 §2.4）。仍不实现：水中（Swim）、搬运（Pickup/Throw）、剧情态。
 
-## 2. 反编译研究结论（全部为原作精确值）66
+## 2. 动作参数与实现依据
 
 来源：`Celeste.dll` 反编译类 `Player.cs` / `PlayerSprite.cs` / `PlayerHair.cs` / `Input.cs` 与游戏 `Sprites.xml`。
 
@@ -115,6 +115,22 @@
 3. 节点绘制 x 缩放 = (i==0 ? facing : 递减系数) · **\|spriteScaleX\|** —— 现库漏乘 \|scaleX\|
 4. 其余（追赶率 (1-i/count·0.5)·64dt、3px 钳制、±1 四向描边、倒序绘制、node0 floor）现库已正确
 
+### 2.7 输入与墙面动作复核（2026-12-15）
+
+本次只读检查了本地存档的 `Celeste.dll`，SHA-256 为 `999024e23285acc0c7ac37b6ed33874e16a1f0f9af5fdeff66a64050b78f8e24`，与仓库历史记录中的安装版一致。以下方法编号仅适用于这一构建。
+
+- REA `inspect_managed_artifact` 确认程序集身份，证据为 `ev_6c41053b8e7d4142328b06b41e2ca9233b3fb6e2322ff705824b19ba6816708d`。
+- REA `inspect_managed_members` 定位成员，证据为 `ev_1004d225a3d10974dd7d3e10b5a37c41753850ea9df6fb49b97b39df50a45c58`。再用本地 dnfile、dncil 读取对应方法的 IL，核对下表的常数与分支。
+
+| 方法与 MethodDef | 静态观察 |
+|---|---|
+| `Input.orig_Initialize` 0600309f、`VirtualButton.Update` 06000965、`Engine.Update` 0600079a、`Player.StartDash` 0600333c | 跳和冲刺各自缓冲 0.08 秒。松键清除未消费的输入。输入采样先于冻结判断，冻结倒计时归零当帧仍跳过正常场景更新。 |
+| `Player.ClimbBegin` 06003333、`ClimbUpdate` 06003335、`ClimbHop` 06003337 | 抓墙时竖直速度乘 0.2，初始停顿 0.1 秒。上爬目标速度 −45，下爬 80，贴地向下时为 0。静止不触发翻墙。翻沿时若脚下仍受侧墙阻挡，先等身体越过墙面再给水平速度。 |
+| `Player.ClimbJump` 06003303、`orig_Update` 060033a8、`orig_WallJump` 060033af | 空中抓跳消耗 27.5 体力。中立抓跳后有 0.2 秒转向窗口，检查上一帧方向并在转向成功时退还体力。普通中立墙跳可立即回拉，方向墙跳锁定 0.16 秒，持慢落物时为 0.26 秒。 |
+| `Player.DashUpdate` 06003345 | 冲刺中有抓取物件和跳跃分支。场景的抓取键不应单独把上冲切换为攀爬。 |
+
+**网页实现与边界**。共享控制器保留浮点位置。铭记、网吧、商店、磁带、书架镜面和练习页按每秒 60 步更新角色，每次渲染最多补 3 步。商店先应用演出时间倍率。每个场景负责自身碰撞、输入边沿与上一步脚底位置。墙面探测用场景给出的墙面坐标限制距离，翻沿用上半身墙面探针近似判断。冻结只约束人物更新，页面的环境特效仍可运行。未运行游戏本体做逐帧比较，移动平台、传送带和特殊攀爬阻挡物未纳入这轮校验。
+
 ## 3. 交付物
 
 ### 3.1 修改 `blog-ui/js/celeste-hair.js`
@@ -127,15 +143,17 @@
 
 - `await CelesteCharacter.create({ base, color, hairCount=4 })` → 实例；预加载所需 path 帧图 + 头发贴图
 - 实例属性只读暴露：`x, y`(脚底), `vx, vy`, `facing`, `onGround`, `ducking`, `anim`, `scaleX, scaleY`
-- `ch.update(dt, input)`，`input = { left, right, down, up, jumpHeld, jumpPressed }`（jumpPressed 由引擎内部做 0.08s 缓冲与消费）
+- 每个场景只创建一次 `const advance = CelesteCharacter.createFixedStep(tick)`。在渲染循环中调用 `advance(dt)`，时间单位为秒。按键边沿在 `tick` 内读取并清除，避免高刷新率丢键或补帧重复触发。
+- `ch.update(dt, input)` 接收方向键、`jumpHeld`、`jumpPressed`、`dashHeld`、`dashPressed`、`grabHeld`。可传 `aimX/aimY`，缺省时由方向键决定瞄准。重生时调用 `ch.resetMovementInput()`，切入独立输入模式时可用 `ch.clearBufferedInput()`。
+- `setWallAt` 的第一个参数为身体中心横坐标，`setWallCollideFn` 的第一个参数为运动方向上的身体前缘。两者都返回墙面的横坐标或 `null`。
 - `ch.setGround(groundYFn)`：供演示页注入地面高度函数（默认平地 y=0）；落地检测：vy>=0 且脚底越过地面 → 吸附 + 落地事件
 - `ch.onLand = null` 回调（演示页挂粒子/尘土用）
 - `ch.draw(ctx, toScreen, zoom)`：身体（原点 16,32、scale=(scaleX·facing, scaleY)、floor 坐标）+ 头发
 - 内部模块：ANIMS 元数据表、HAIR 表、Sprite 播放器（Anim/Loop/goto/OnLastFrame/Running 语义）、物理步进（§2.2 全流程）、状态机（§2.3）、squash 系统、头发联动（§2.6 修正版调用）
 - Badeline 模式：`create({ mode:'badeline' })` 仅换 base 目录与发色，物理一致（原作 Badeline 播放级角色物理同源）
 
-### 3.3 新建 `blog-ui/celeste-character-demo.html`
-- 平地为床的操作测试场：A/D 或 ←→ 移动、Space 跳、S/↓ 蹲（空中=快落）、W/↑ 抬头、F 强风
+### 3.3 角色练习页 `blog-ui/_demos/celeste-character-demo.html`
+- A/D 或 ←→ 移动，C 跳，X 冲刺，Z 抓墙，S/↓ 蹲或快落，W/↑ 抬头或上爬，F 强风，R 复位。
 - Madeline 可控 + Badeline 待机漂浮对照（沿用 0.25Hz ±2 浮动）
 - 面板：缩放滑杆、debug 开关（锚点/发节/碰撞点）、实时状态行（anim、vx/vy、scale、onGround、ducking、grace/buffer 计时）
 - 底部 HUD 注明关键操作与原作参数
@@ -143,11 +161,12 @@
 
 ## 4. 验证
 
-1. `node --check` 两个 js 文件语法校验
-2. browser_use 打开 `http://localhost:8080/celeste-character-demo.html`（前端静态服务已在后台运行）：
+1. 在根目录运行 `node --test blog-ui/tests/character-movement.test.js` 和 `python tools/bump-asset-version.py --check`。测试直接调用共享控制器，省略贴图与头发渲染。刷新率用例比较同一物理帧输入序列下的轨迹。
+2. 在根目录运行 `python -m http.server 8080 --bind 127.0.0.1 --directory blog-ui`，访问 `http://127.0.0.1:8080/celeste-farewell-remembered-demo.html?scenetest`，检查 `#testout` 中的失败数。
+3. 打开 `http://127.0.0.1:8080/_demos/celeste-character-demo.html`：
    - 页面加载无 console 报错，canvas 渲染角色
    - 按 D：runSlow→(0.84s 后)runFast，头发后甩
-   - Space：起跳拉伸 → jumpFast（带速跳）→ 顶点悬浮 → fallSlow；落地下蹲压扁
+   - C 轻按与长按比较跳高。按住 Z 抓墙，等待半秒后用 W/S 上下爬。抓墙静止时按 C 后迅速按离墙方向，观察水平速度和体力。
    - 按住 S 快落：身体拉长；着地 scale 压扁回弹
    - 地面按住 S：duck 单帧；移动中急转反向：flip 或 skid
    - 静止 >3s 概率触发 idleA/B/C；W 触发 lookUp

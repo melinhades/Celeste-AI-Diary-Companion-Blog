@@ -6,8 +6,9 @@
 //       base: 'Atlases/Gameplay/characters/player',
 //       color: CelesteHair.MADELINE, x: -60, y: 0
 //   });
-//   每帧：ch.update(dt, { left, right, down, up, jumpHeld, jumpPressed,
-//                         grabHeld, grabPressed, dashPressed });
+//   用 createFixedStep 包裹场景 tick，在 tick 内采样并调用 ch.update(dt, {
+//                         left, right, down, up, jumpHeld, jumpPressed,
+//                         grabHeld, grabPressed, dashHeld, dashPressed });
 //        ch.draw(ctx, toScreen, zoom);
 // 说明：模拟全部在"游戏单位"空间（1 单位 = 原作 1 像素，y 向下）。
 //       完整实现 StNormal(0) / StClimb(1) / StDash(2) 三状态机。
@@ -29,7 +30,29 @@
     const JUMP_HBOOST = 40;
     const VAR_JUMP_TIME = 0.2;
     const JUMP_GRACE_TIME = 0.1;
-    const JUMP_BUFFER_TIME = 0.08;
+    const BUTTON_BUFFER_TIME = 0.08;  // Jump / Dash 共用按键宽限
+    const STEP = 1 / 60;
+    // FNA Game.TargetElapsedTime = 166667 个 100ns tick。调度保持 60 Hz，
+    // 物理用与 Engine.DeltaTime 相同的单精度秒值，避免临界帧多维持一次跳速。
+    const PHYSICS_DT = Math.fround(166667 / 1e7);
+
+    // 每个场景独立计时。把采样、碰撞和 feetPrev 更新放在同一步，渲染仍按 rAF。
+    function createFixedStep(tick) {
+        let remaining = 0;
+        return function advance(dt) {
+            remaining += clamp(dt, 0, 3 * STEP);
+            while (remaining >= STEP - 1e-9) {
+                remaining -= STEP;
+                tick(STEP);
+            }
+        };
+    }
+
+    function buttonTime(time, pressed, held, dt) {
+        if (pressed) return BUTTON_BUFFER_TIME;
+        // 旧调用者只传按下边沿；只有明确松开才取消预输入。
+        return held === false ? 0 : Math.max(0, time - dt);
+    }
 
     // Wall slide / Wall jump
     const WALL_SLIDE_START_MAX = 20;
@@ -37,6 +60,7 @@
     const WALL_JUMP_HSPEED = MAX_RUN + JUMP_HBOOST;       // 130
     const WALL_JUMP_FORCE_TIME = 0.16;
     const WALL_SPEED_RETENTION_TIME = 0.06;
+    const LIFT_GRACE_TIME = 0.16;
 
     // Climb（攀爬）
     const CLIMB_MAX_STAMINA = 110;
@@ -404,6 +428,8 @@
 
             // 基础物理
             this.x = 0; this.y = 0;
+            this.remainder = { x: 0, y: 0 };
+            this.lift = { x: 0, y: 0, time: 0 };
             this.vx = 0; this.vy = 0;
             this.facing = 1;
             this.onGround = true;
@@ -417,7 +443,7 @@
             // 持有 SlowFall 物件时按下方向下 → holdCannotDuck=true，阻止落地瞬间丢下物件并下蹲
             this.holdCannotDuck = false;
             this.varJumpTimer = 0; this.varJumpSpeed = 0;
-            this.jumpGraceTimer = 0; this.jumpBufferTimer = 0;
+            this.jumpGraceTimer = 0; this.jumpBufferTimer = 0; this.dashBufferTimer = 0;
             this.fastJump = false;
             this.idleTimer = 0;
             this.highestAirY = 0;
@@ -502,10 +528,11 @@
             this.wallSpeedRetentionTimer = 0;
             this.wallSpeedRetained = 0;
             this.wallBoostTimer = 0;
-            this.wallBoostDir = 0;
+            this.wallBoostDir = 0; this.wallBoostCost = 0;
 
             // Hair / 回调
             this.groundYFn = () => 0;
+            this.solidPointFn = null;
             this.wallAtFn = null;              // (x, feetY, dir) => wallX | null（宽容，用于爬墙检测）
             this.wallCollideFn = null;         // (x, feetY, dir) => wallX | null（严格，用于物理阻挡）
             this.ceilingFn = null;             // (x, feetY) => 头顶重叠的天花板底边 y | null
@@ -529,6 +556,8 @@
         // setBodySolid(fn): fn(x, feetY) 返回「脚底在 (x, feetY) 时，8×11 身体盒是否与实心重叠」
         //   —— 对应原作 CollideCheck<Solid>(Position + offset)，push / edge / dangling 全靠它
         setBodySolid(fn) { this.bodySolidFn = fn; }
+        // 只查实心像素，不含单向板。供抓墙时的头、手两处探测使用。
+        setSolidPoint(fn) { this.solidPointFn = fn; }
         // setDreamForeignFn(fn): fn(x, feetY) 返回「8×11 身体盒是否与非实心/非梦境块的可碰撞实体重叠」
         //   —— 对应原作 CollideCheck<Solid, DreamBlock>（Monocle 双泛型排除语义）
         setDreamForeignFn(fn) { this.dreamForeignFn = fn; }
@@ -539,21 +568,25 @@
         // ===== 进入 Climb 状态（ClimbBegin）=====
         beginClimb(dir) {
             this.setState(ST_CLIMB);
-            this.climbWallDir = dir;        // -1 或 +1
+            this.climbWallDir = this.facing = dir;
+            this.autoJump = this.ducking = false;
             this.vx = 0;
-            // 朝向墙（原作攀爬时人物面朝墙壁；之前写成背对墙壁，方向是反的）
-            this.facing = dir;
+            this.vy *= CLIMB_GRAB_Y_MULT;
+            this.wallSlideTimer = WALL_SLIDE_TIME;
+            this.wallBoostTimer = 0;
+            this.lastClimbMove = 0;
             this.climbNoMoveTimer = CLIMB_NO_MOVE_TIME;
-            this.forceMoveX = -dir;         // 贴墙站立（离开墙的方向，仅用于物理靠墙）
-            this.forceMoveXTimer = 0.1;
+            const wall = this.wallSurface(dir, 2);
+            if (wall !== null) {
+                this.x = wall - dir * BODY_HALF_W;
+                this.remainder.x = 0;
+            }
             this.sprite.play('climbup');
         }
 
         // ===== 退出 Climb 状态（ClimbEnd）=====
         endClimb() {
             this.setState(ST_NORMAL);
-            this.climbWallDir = 0;
-            this.climbNoMoveTimer = 0;
         }
 
         // ===== 进入 Dash 状态（原作 DashBegin）=====
@@ -561,6 +594,7 @@
         //           Speed = Vector2.Zero、DashDir = Vector2.Zero。
         //          ★ 速度 / 方向不在这里给，由 dashUpdate 的第一帧（协程 yield return null 之后）赋值。
         beginDash(onGroundAtStart) {
+            this.dashBufferTimer = 0;
             this.setState(ST_DASH);
             this.dashSpeedSet = false;
             this.freezeTimer = FREEZE_TIME;
@@ -707,8 +741,8 @@
         //   blk != null → 继续穿（残影 / Displacement 特效在场景层）
         //   blk == null → 先 DreamDashedIntoSolid 脱困，再按 timer 决定收尾
         dreamDashUpdate(dt, input) {
-            this.x += this.vx * dt;
-            this.y += this.vy * dt;
+            this.x += this.takePixels('x', this.vx * dt);
+            this.y += this.takePixels('y', this.vy * dt);
             if (this.dreamDashCanEndTimer > 0) this.dreamDashCanEndTimer -= dt;
 
             const blk = this.dreamBlockFn ? this.dreamBlockFn(this.x, this.y) : null;
@@ -783,6 +817,21 @@
             this.setState(ST_NORMAL);
         }
 
+        // 移动实体在搬运结束后传入本步速度。离开平台仍可短暂借力，
+        // 下降中的平台不会压低起跳速度。
+        setLiftSpeed(vx, vy) {
+            if (!vx && !vy) return;
+            this.lift.x = clamp(vx, -250, 250);
+            this.lift.y = clamp(vy, -130, 0);
+            this.lift.time = LIFT_GRACE_TIME;
+        }
+
+        applyLiftBoost() {
+            if (this.lift.time <= 0) return;
+            this.vx += this.lift.x;
+            this.vy += this.lift.y;
+        }
+
         // ===== 原作 Jump(bool particles, bool fromDreamBlock) =====
         // fromDreamBlock = true（梦境方块出口跳）时：脚底 BottomCenter 播 4 粒 -π/2 尘土
         // （原作还有 jump_dreamblock 音效，本工程无该音频素材，列入 gap）
@@ -797,6 +846,7 @@
             this.wallBoostTimer = 0;
             this.vx += JUMP_HBOOST * this._moveX;
             this.vy = JUMP_SPEED;
+            this.applyLiftBoost();
             this.varJumpSpeed = this.vy;
             this.scaleX = 0.6; this.scaleY = 1.4;
             this.onGround = false;
@@ -827,6 +877,7 @@
                 this.vx *= DUCK_SUPER_JUMP_X_MULT;
                 this.vy *= DUCK_SUPER_JUMP_Y_MULT;
             }
+            this.applyLiftBoost();
             this.varJumpSpeed = this.vy;
             this.scaleX = 0.6; this.scaleY = 1.4;
             this.onGround = false;
@@ -851,6 +902,7 @@
             this.wallBoostTimer = 0;
             this.vx = SUPER_WALL_JUMP_H * dir;
             this.vy = SUPER_WALL_JUMP_SPEED;
+            this.applyLiftBoost();
             this.varJumpSpeed = this.vy;
             this.facing = dir;
             this.scaleX = 0.6; this.scaleY = 1.4;
@@ -868,15 +920,18 @@
             this.autoJump = false;
             this.dashAttackTimer = 0;
             this.wallSlideTimer = WALL_SLIDE_TIME;
+            this.ducking = false;
+            this.wallBoostTimer = this.gliderBoostTimer = 0;
             this.vx = WALL_JUMP_HSPEED * -wallDir;   // 离开墙的方向
             this.vy = JUMP_SPEED;
+            this.applyLiftBoost();
             this.varJumpSpeed = this.vy;
             this.facing = -wallDir;
             this.scaleX = 0.6; this.scaleY = 1.4;
             this.onGround = false;
             this.forceMoveX = -wallDir;
-            // 原作 orig_WallJump：Holding.SlowFall → forceMoveXTimer = 0.26f，否则 0.16f
-            this.forceMoveXTimer = this.holdSlowFall ? 0.26 : WALL_JUMP_FORCE_TIME;
+            // 中立墙跳可以立即回拉；只有持物或方向墙跳才锁方向。
+            this.forceMoveXTimer = this.holdSlowFall ? 0.26 : (this._moveX ? WALL_JUMP_FORCE_TIME : 0);
             this.dashSpeedSet = false;
             // 原作 WallJump 的调用点一律 return StNormal；这里统一收口，
             // 使 HitSquash / RedDash 等状态调墙跳后也能正确回到 Normal。
@@ -885,70 +940,62 @@
 
         // ===== ClimbJump（爬墙跳）=====
         climbJump() {
-            this.jumpBufferTimer = 0;
-            this.jumpGraceTimer = 0;
-            this.varJumpTimer = VAR_JUMP_TIME;
-            this.autoJump = false;
-            this.dashAttackTimer = 0;
-            this.dashSpeedSet = false;
-            this.wallSlideTimer = WALL_SLIDE_TIME;
-            this.stamina = Math.max(0, this.stamina - CLIMB_JUMP_COST);
-            // 水平：离开墙方向 × CLIMB_HOP_X 或墙跳方向（向上/向下不同）
-            const dir = this.climbWallDir;
-            this.vx = WALL_JUMP_HSPEED * -dir;
-            this.vy = CLIMB_HOP_Y;
-            this.varJumpSpeed = this.vy;
-            this.facing = -dir;
-            this.scaleX = 0.6; this.scaleY = 1.4;
-            this.onGround = false;
-            this.forceMoveX = -dir;
-            this.forceMoveXTimer = WALL_JUMP_FORCE_TIME;
-            // 同 WallJump：原作调用点一律 return StNormal
+            const cost = this.onGround ? 0 : CLIMB_JUMP_COST;
+            this.stamina -= cost;
+            this.jump();
+            if (!this._moveX) {
+                this.wallBoostDir = -this.facing;
+                this.wallBoostCost = cost;
+                this.wallBoostTimer = CLIMB_JUMP_BOOST_TIME;
+            }
             this.setState(ST_NORMAL);
         }
 
-        // ===== ClimbHop（翻过头）=====
+        // 翻沿先抬脚，脚底越过墙面后再给水平速度，避免当帧撞墙丢速。
         climbHop() {
-            this.jumpBufferTimer = 0;
-            this.varJumpTimer = VAR_JUMP_TIME;
-            this.wallSlideTimer = WALL_SLIDE_TIME;
-            this.vx = CLIMB_HOP_X * this.climbWallDir;   // 沿墙方向
-            this.vy = CLIMB_HOP_Y;
-            this.varJumpSpeed = this.vy;
-            this.forceMoveX = this.climbWallDir;
+            const dir = this.climbWallDir;
+            this.hopWaitX = this.wallSurface(dir, 1) !== null ? dir : 0;
+            this.vx = this.hopWaitX ? 0 : CLIMB_HOP_X * dir;
+            this.vy = Math.min(this.vy, CLIMB_HOP_Y);
+            this.forceMoveX = 0;
             this.forceMoveXTimer = CLIMB_HOP_FORCE_TIME;
+            this.varJumpTimer = 0;
         }
 
-        // ===== 墙检测辅助 =====
-        // 返回 { onLeft: bool, onRight: bool, leftWallX, rightWallX }
-        getWallInfo() {
-            let leftWallX = null, rightWallX = null;
-            if (this.wallAtFn) {
-                leftWallX = this.wallAtFn(this.x, this.y, -1);
-                rightWallX = this.wallAtFn(this.x, this.y, +1);
-            }
-            // 宽容匹配：wallAtFn 已经在附近时返回墙位置
-            const onLeft = leftWallX !== null;
-            const onRight = rightWallX !== null;
-            return { onLeft, onRight, leftWallX, rightWallX };
+        // 各场景的 wallAt 自带 0～6px 不同探测范围，统一用返回的墙面坐标校验距离。
+        wallSurface(dir, reach, y = this.y) {
+            if (!this.wallAtFn) return null;
+            const wall = this.wallAtFn(this.x, y, dir) ??
+                this.wallAtFn(this.x + dir * reach, y, dir);
+            if (wall == null) return null;
+            const gap = (wall - this.x) * dir - BODY_HALF_W;
+            return gap >= -1 && gap <= reach ? wall : null;
         }
 
-        // 原作 WallJumpCheck(dir)：向 dir 方向 3px 内是否有墙
         wallCheck(dir) {
-            if (!this.wallAtFn) return false;
-            return this.wallAtFn(this.x + dir * WALL_JUMP_CHECK_DIST, this.y, dir) !== null;
+            return this.wallSurface(dir, WALL_JUMP_CHECK_DIST) !== null;
+        }
+
+        tryWallJump(input, bounce) {
+            const side = this.wallCheck(1) ? 1 : this.wallCheck(-1) ? -1 : 0;
+            if (!side) return false;
+            if (bounce) this.superWallJump(-side);
+            else if (this.facing === side && input.grabHeld && !this.holdSlowFall && this.stamina > 0)
+                this.climbJump();
+            else this.wallJump(side);
+            return true;
         }
 
         // 原作 ClimbBoundsCheck(dir)：不让角色爬出房间左右边界。本引擎无固定房间，恒真。
         climbBoundsCheck() { return true; }
 
         // 原作 CollideCheck<Solid>(Position + offset)：把 8×11 身体盒整体平移后是否与实心重叠。
-        // 未接线 bodySolidFn 时退回墙体探测（只能处理水平方向）。
+        // 无完整身体盒回调的页面，按地面高度和最近墙面近似判断。
         bodySolidAt(dx, dy) {
             if (this.bodySolidFn) return !!this.bodySolidFn(this.x + dx, this.y + dy);
             const dir = Math.sign(dx);
-            if (dir === 0 || !this.wallAtFn) return false;
-            return this.wallAtFn(this.x + dx - dir * BODY_HALF_W, this.y + (dy || 0), dir) !== null;
+            if (dy > 0 && this.onGround && this.y + dy > this.groundYFn(this.x + dx)) return true;
+            return dir !== 0 && this.wallSurface(dir, Math.abs(dx), this.y + dy) !== null;
         }
 
         // 原作 DreamDashCheck 里的 CollideCheck<Solid, DreamBlock>(Position + dir)：
@@ -959,17 +1006,64 @@
             return this.dreamForeignFn ? !!this.dreamForeignFn(this.x + dx, this.y + dy) : false;
         }
 
-        // 原作 Actor::MoveHExact(int, null, null)：逐像素平移，撞到实心立刻停下（不是瞬移）。
-        // IL 里 DreamDashUpdate 的出口修正调用 MoveHExact(∓5)，传的两个回调都是 null，
-        // 所以撞墙时只停住、不改 Speed（不同于 MoveH 的 OnCollideH）。
+        // Actor.MoveH/V 使用各自的单精度余量，半像素按最接近的偶数取整。
+        // 余量只影响下一次位移，不参与碰撞盒和渲染坐标。
+        takePixels(axis, distance) {
+            const total = Math.fround(this.remainder[axis] + Math.fround(distance));
+            const lower = Math.floor(total);
+            const pixels = total - lower === 0.5 ? lower + (lower & 1) : Math.round(total);
+            this.remainder[axis] = Math.fround(total - pixels);
+            return pixels;
+        }
+
+        moveH(distance) {
+            return this.moveHExact(this.takePixels('x', distance));
+        }
+
+        // 逐像素前进，同一帧可能跨过薄墙。碰撞仅清除发生碰撞的轴的余量。
         moveHExact(amount) {
-            if (!amount) return;
             const dir = Math.sign(amount);
             for (let i = 0; i < Math.abs(amount); i++) {
-                if (this.wallCollideFn &&
-                    this.wallCollideFn(this.x + dir * (1 + BODY_HALF_W), this.y, dir) !== null) return;
-                this.x += dir;
+                const next = this.x + dir;
+                if (this.wallCollideFn) {
+                    const wall = this.wallCollideFn(next + dir * BODY_HALF_W, this.y, dir);
+                    if (wall != null) {
+                        this.x = wall - dir * BODY_HALF_W;
+                        this.remainder.x = 0;
+                        return true;
+                    }
+                }
+                this.x = next;
             }
+            return false;
+        }
+
+        moveV(distance) {
+            const amount = this.takePixels('y', distance);
+            // groundYFn 已按移动前脚底筛出最近的下方平台，可直接截断到顶面。
+            if (amount > 0) {
+                const floor = this.groundYFn(this.x);
+                if (this.y + amount > floor) {
+                    this.y = floor;
+                    this.remainder.y = 0;
+                    return true;
+                }
+                this.y += amount;
+            } else {
+                for (let i = 0; i > amount; i--) {
+                    const next = this.y - 1;
+                    if (this.ceilingFn) {
+                        const bottom = this.ceilingFn(this.x, next);
+                        if (bottom != null && next - BODY_H < bottom) {
+                            this.y = bottom + BODY_H;
+                            this.remainder.y = 0;
+                            return true;
+                        }
+                    }
+                    this.y = next;
+                }
+            }
+            return false;
         }
 
         // 原作 DashAttacking = dashAttackTimer > 0 || State == StRedDash
@@ -980,6 +1074,10 @@
         setState(next) {
             if (this.state === next) return;
             if (this.state === ST_NORMAL) this.normalEnd();
+            if (this.state === ST_CLIMB) {
+                this.climbWallDir = 0;
+                this.climbNoMoveTimer = 0;
+            }
             if (this.state === ST_DREAM_DASH) this.dreamDashEnd();
             this.state = next;
             if (next === ST_NORMAL) this.normalBegin();
@@ -1002,7 +1100,7 @@
 
         // ===== D22 原作 CheckStamina / IsTired =====
         // CheckStamina = Stamina + ClimbJumpCost (wallBoostTimer > 0)；IsTired = CheckStamina < 20
-        checkStamina() { return this.wallBoostTimer > 0 ? this.stamina + CLIMB_JUMP_COST : this.stamina; }
+        checkStamina() { return this.wallBoostTimer > 0 ? this.stamina + this.wallBoostCost : this.stamina; }
         get isTired() { return this.checkStamina() < CLIMB_TIRED_THRESHOLD; }
 
         // ===== D19 原作 CanDash（判定，不改状态）/ StartDash（扣冲刺数）=====
@@ -1017,15 +1115,32 @@
             return ST_DASH;
         }
 
+        clearRemainder() {
+            this.remainder.x = this.remainder.y = 0;
+        }
+
+        clearBufferedInput() {
+            this.jumpBufferTimer = this.dashBufferTimer = 0;
+        }
+
+        resetMovementInput() {
+            this.clearRemainder();
+            this.clearBufferedInput();
+            this.lift.time = 0;
+            this.dashDir = { x: 0, y: 0 };
+            this.dashSpeedSet = false;
+            this.dashAttackTimer = this.dashTime = this.gliderBoostTimer = 0;
+            this._moveX = this._moveY = 0;
+            this.jumpGraceTimer = this.varJumpTimer = this.wallBoostTimer = 0;
+            this.forceMoveX = this.forceMoveXTimer = 0;
+            this.freezeTimer = this.dashCooldownTimer = this.dashRefillCooldownTimer = 0;
+            this.wallSpeedRetentionTimer = this.hopWaitX = 0;
+            this.autoJump = false;
+        }
+
         // ===== 主入口：按当前状态分派 =====
         update(dt, input) {
-            // 原作 Celeste.Freeze(.05f)：冻结期间整个世界暂停（冲刺起手 3 帧）
-            if (this.freezeTimer > 0) {
-                this.freezeTimer -= dt;
-                if (this.freezeTimer > 1e-9) return;
-                this.freezeTimer = 0;
-            }
-
+            if (dt === STEP) dt = PHYSICS_DT;
             // 原作 Player.Update：State == StCassetteFly 时只跑 CassetteFlyUpdate，
             // 不读输入、不做碰撞、不转向（ControlLock），表现层照常更新。
             if (this.state === ST_CASSETTE_FLY) {
@@ -1035,11 +1150,26 @@
                 return;
             }
 
-            // ==== 瞄准（原作 lastAim = Input.GetAimVector(Facing)）====
-            // 缺口：GetAimVector 不在官方仓库。等价实现：8 向单位化 + 零输入回落 Facing。
-            let ax = input.aimX || 0, ay = input.aimY || 0;
+            // VirtualButton 先于世界冻结更新。停顿帧采集按键，不推进角色或冷却。
+            this.jumpBufferTimer = buttonTime(this.jumpBufferTimer, input.jumpPressed, input.jumpHeld, dt);
+            this.dashBufferTimer = buttonTime(this.dashBufferTimer, input.dashPressed, input.dashHeld, dt);
+            if (this.freezeTimer > 0) {
+                this.freezeTimer -= dt;
+                if (this.freezeTimer < 1e-9) this.freezeTimer = 0;
+                return;
+            }
+            if (this.jumpBufferTimer > 0 || this.dashBufferTimer > 0) {
+                input = { ...input, jumpPressed: this.jumpBufferTimer > 0, dashPressed: this.dashBufferTimer > 0 };
+            }
+
+            // 瞄准取解冻后的方向。磁带页等只传方向键，显式 aim 优先。
+            const moveX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+            const moveY = (input.down ? 1 : 0) - (input.up ? 1 : 0);
+            const hasAim = input.aimX != null || input.aimY != null;
+            let ax = hasAim ? input.aimX || 0 : moveX;
+            const ay = hasAim ? input.aimY || 0 : moveY;
             if (ax === 0 && ay === 0) ax = this.facing;
-            const amag = Math.hypot(ax, ay) || 1;
+            const amag = Math.hypot(ax, ay);
             this.lastAim = { x: ax / amag, y: ay / amag };
 
             // 原作 Player.Update 开头的 timer bookkeeping（在 base.Update 之前）
@@ -1053,6 +1183,7 @@
             } else if (this.jumpGraceTimer > 0) {
                 this.jumpGraceTimer -= dt;
             }
+            if (this.lift.time > 0) this.lift.time -= dt;
             if (this.dashCooldownTimer > 0) this.dashCooldownTimer -= dt;
             if (this.dashRefillCooldownTimer > 0) this.dashRefillCooldownTimer -= dt;
             // 原作回充：RefillDash() 是满充（Dashes = MaxDashes），不是补一发
@@ -1063,11 +1194,21 @@
             if (this.gliderBoostTimer > 0) this.gliderBoostTimer -= dt;
             if (this.varJumpTimer > 0) this.varJumpTimer -= dt;
             if (this.autoJumpTimer > 0) this.autoJumpTimer -= dt;
+            const effMoveX = this.forceMoveXTimer > 0 ? this.forceMoveX : moveX;
             if (this.forceMoveXTimer > 0) this.forceMoveXTimer -= dt;
             else this.forceMoveX = 0;
             if (this.wallSlideTimer > 0 && this.wallSlideDir !== 0)
                 this.wallSlideTimer -= dt;
-            if (this.wallBoostTimer > 0) this.wallBoostTimer -= dt;
+            // orig_Update 在采样本帧 moveX 之前检查上一帧方向。中立抓跳后
+            // 及时按离墙方向，转成墙跳并返还这次实际消耗的体力。
+            if (this.wallBoostTimer > 0) {
+                this.wallBoostTimer = Math.max(0, this.wallBoostTimer - dt);
+                if (this._moveX === this.wallBoostDir) {
+                    this.vx = WALL_JUMP_HSPEED * this.wallBoostDir;
+                    this.stamina = Math.min(CLIMB_MAX_STAMINA, this.stamina + this.wallBoostCost);
+                    this.wallBoostTimer = 0;
+                }
+            }
             if (this.wallSpeedRetentionTimer > 0) this.wallSpeedRetentionTimer -= dt;
 
             // 原作 WallSpeedRetention：撞墙后 0.06s 内墙消失则返还速度
@@ -1081,14 +1222,7 @@
                 }
             }
 
-            // 跳跃输入缓冲
-            if (input.jumpPressed) this.jumpBufferTimer = JUMP_BUFFER_TIME;
-            else if (this.jumpBufferTimer > 0) this.jumpBufferTimer -= dt;
-
-            // ==== 方向（按原作顺序）====
-            const moveX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-            const moveY = (input.down ? 1 : 0) + (input.up ? -1 : 0);
-            this._moveX = moveX; this._moveY = moveY;
+            this._moveX = effMoveX; this._moveY = moveY;
 
             // 原作 orig_Update 内的 explodeLaunchBoostTimer（安装版新增）：
             // timer > 0 时若本帧输入方向 == sign(explodeLaunchBoostSpeed) → 立刻补上该速度并清零；
@@ -1102,9 +1236,6 @@
                 }
             }
 
-            // ForceMoveX 覆盖
-            const effMoveX = this.forceMoveXTimer > 0 ? this.forceMoveX : moveX;
-
             // 朝向更新（攀爬时朝向由墙面决定，不被 ForceMoveX 覆盖）
             if (this.state !== ST_CLIMB && effMoveX !== 0) {
                 if (effMoveX !== this.facing && this.ducking) { this.scaleX = 0.8; this.scaleY = 1.2; }
@@ -1115,7 +1246,9 @@
             // 只在 Normal / Climb 里做全局判定；Dash、Boost、RedDash、Launch、HitSquash
             // 各自在自己 Update 内处理 CanDash（原作就是这么写的）。
             let justDashed = false;
-            if ((this.state === ST_NORMAL || this.state === ST_CLIMB) && this.canDash(input)) {
+            const allowDash = this.state === ST_NORMAL || (this.state === ST_CLIMB && !input.jumpPressed);
+            if (allowDash && this.canDash(input)) {
+                this.applyLiftBoost();
                 this.startDash();
                 this.beginDash(this.onGround);
                 justDashed = true;   // 触发帧只做 DashBegin，不跑 dashUpdate（对应协程 yield return null）
@@ -1180,6 +1313,7 @@
         // 注意：原作没有 Bubble 实体，泡泡只是 bubble 精灵（单帧）；没有膨胀/破裂动画。
         // target：贝塞尔终点（本工程 = 出生点）；control：贝塞尔控制点（可省略，运行时合成）。
         startCassetteFly(target, control) {
+            this.resetMovementInput();
             const begin = { x: this.x, y: this.y };
             if (!control) {
                 // 原作 control = 地图 nodes[0]；本工程没有地图节点，用「中点向上拱起」的合成点
@@ -1320,6 +1454,13 @@
 
         // ===== NormalUpdate（完整保留，加入 wallSlide → Climb 判定）=====
         normalUpdate(dt, input, moveX, moveY) {
+            if (input.grabHeld && !this.holdSlowFall && !this.ducking && !this.isTired &&
+                this.vy >= 0 && Math.sign(this.vx) !== -this.facing &&
+                this.wallSurface(this.facing, 2) !== null) {
+                this.beginClimb(this.facing);
+                return;
+            }
+
             // IL 1971-2010：Holding.SlowFall && MoveY==1 → holdCannotDuck=true（空中按下也生效）
             if (this.holdSlowFall && moveY === 1) this.holdCannotDuck = true;
             // IL 1008-1043：着地且未按下方向下 → holdCannotDuck 清除
@@ -1416,97 +1557,75 @@
             if (this.jumpBufferTimer > 0) {
                 if (this.jumpGraceTimer > 0) {
                     this.jump();
-                } else if (this.wallCheck(+1) || this.wallCheck(-1)) {
-                    const wallSide = this.wallCheck(+1) ? +1 : -1;   // 墙在哪一侧
-                    if (input.grabHeld && this.stamina > 0) {
-                        this.climbWallDir = wallSide;
-                        this.climbJump();                            // 抓墙跳优先于墙跳
-                    } else if (this.dashAttacking && this.dashDir.x === 0 && this.dashDir.y === -1) {
-                        this.superWallJump(-wallSide);               // 纯上冲 → wallbounce（DashAttack 0.15s 宽容窗口）
-                    } else {
-                        this.wallJump(wallSide);
-                    }
+                } else {
+                    this.tryWallJump(input, this.dashAttacking && this.superWallJumpAngleCheck);
                 }
             }
 
-            // —— 进入 Climb：grab + 贴墙 ——
-            // 原作 NormalUpdate:2792-2805 只要求 Input.Grab.Check && Speed.Y >= 0 && ClimbCheck(Facing)，
-            // 没有 onGround 限制 —— 站在地上贴墙按住 G 也能抓住并往上爬。
-            if (input.grabHeld && this.vy >= 0) {
-                const wi = this.getWallInfo();
-                if (wi.onLeft) this.beginClimb(-1);
-                else if (wi.onRight) this.beginClimb(+1);
+            if (this.hopWaitX) {
+                if (this.vy >= 0 || this.vx * this.hopWaitX < 0) this.hopWaitX = 0;
+                else if (this.wallSurface(this.hopWaitX, 1) === null) {
+                    this.vx = CLIMB_HOP_X * this.hopWaitX;
+                    this.hopWaitX = 0;
+                }
             }
 
             // 空中下落后自动解蹲
             if (this.vy > 0 && !this.onGround && this.jumpGraceTimer <= 0) this.ducking = false;
         }
 
+        slipCheck(dir, offset = 0) {
+            const top = this.y - BODY_H;
+            if (!this.solidPointFn) return this.wallSurface(dir, 1, top + 4 + offset) === null;
+            const x = this.x + (dir > 0 ? BODY_HALF_W : -BODY_HALF_W - 1);
+            return !this.solidPointFn(x, top + 4 + offset) && !this.solidPointFn(x, top + 2 * offset);
+        }
+
         // ===== ClimbUpdate =====
         climbUpdate(dt, input, moveX, moveY) {
-            // 检查是否还贴墙
-            const wi = this.getWallInfo();
-            const wallHeld = (this.climbWallDir === -1 ? wi.onLeft : wi.onRight);
-
-            // 脱离墙（放 grab 或 离开墙的方向）
-            const letGo = !input.grabHeld ||
-                (this.climbWallDir === -1 && moveX === 1 && !input.grabHeld) ||
-                (this.climbWallDir === +1 && moveX === -1 && !input.grabHeld);
-
-            // 原作 ClimbUpdate:3129-3152：放抓松开 / 没有墙时退出；
-            // 向上爬过平台边缘（Speed.Y < 0）要 ClimbHop 翻上去，而不是直接掉下来。
-            if (!wallHeld) {
+            const dir = this.climbWallDir;
+            this.climbNoMoveTimer -= dt;
+            if (input.jumpPressed) {
+                if (moveX === -dir) this.wallJump(dir);
+                else this.climbJump();
+                return;
+            }
+            if (!input.grabHeld || this.stamina <= 0) {
+                this.endClimb();
+                return;
+            }
+            if (this.wallSurface(dir, 1) === null) {
                 if (this.vy < 0) this.climbHop();
                 this.endClimb();
                 return;
             }
-            if (letGo || this.stamina <= 0) {
-                this.endClimb();
-                return;
+
+            // 贴墙前 0.1s 只消除惯性，不扣体力。
+            const ready = this.climbNoMoveTimer <= 0;
+            const slipping = this.slipCheck(dir);
+            let target = 0;
+            if (ready && moveY < 0) {
+                const blocked = this.ceilingFn && (this.ceilingFn(this.x, this.y - 1) != null ||
+                    (this.slipCheck(dir, -1) && this.ceilingFn(this.x, this.y - 6) != null));
+                if (!blocked && slipping) {
+                    this.climbHop();
+                    this.endClimb();
+                    return;
+                }
+                if (!blocked) target = CLIMB_UP_SPEED;
+            } else if (ready && moveY > 0 && !this.onGround) {
+                target = CLIMB_DOWN_SPEED;
             }
-
-            // 体力消耗（按 lastClimbMove）
-            // moveY < -0.5 → up, > 0.5 → down, else still
-            let climbMove = 0;
-            if (moveY < -0.5) climbMove = -1;
-            else if (moveY > 0.5) climbMove = 1;
-            else climbMove = 0;
-
-            if (climbMove !== 0) this.climbNoMoveTimer = CLIMB_NO_MOVE_TIME;
-            else this.climbNoMoveTimer -= dt;
-
-            const cost = climbMove === -1 ? CLIMB_UP_COST :
-                         climbMove === 0 ? CLIMB_STILL_COST : 0;
-            this.stamina = Math.max(0, this.stamina - cost * dt);
-            this.lastClimbMove = climbMove;
-
-            // 速度更新（ClimbAccel 向目标靠近）
-            let targetVy = 0;
-            if (climbMove === -1) targetVy = CLIMB_UP_SPEED;   // -45
-            else if (climbMove === 1) targetVy = onGround ? 0 : CLIMB_DOWN_SPEED;  // 原作 3209-3214：贴地向下 = 0
-            // 饥饿滑落
-            if (this.stamina <= CLIMB_TIRED_THRESHOLD) {
-                targetVy = Math.max(targetVy, CLIMB_SLIP_SPEED);  // 30
-            }
-
-            this.vy = approach(this.vy, targetVy, CLIMB_ACCEL * dt);
-            // 水平贴墙，朝向始终面向墙
+            this.lastClimbMove = Math.sign(target);
+            if (slipping && !target && !this.onGround) target = CLIMB_SLIP_SPEED;
+            this.vy = approach(this.vy, target, CLIMB_ACCEL * dt);
             this.vx = 0;
-            this.facing = this.climbWallDir;
-
-            // —— 跳跃 → ClimbJump ——
-            if (this.jumpBufferTimer > 0) {
-                this.jumpBufferTimer = 0;
-                this.climbJump();
-                this.endClimb();
-                return;
-            }
-
-            // —— ClimbHop（长时间没移动，体力足够）——
-            if (this.climbNoMoveTimer <= 0 && this.stamina > CLIMB_JUMP_COST) {
-                this.climbHop();
-                this.endClimb();
-                return;
+            this.facing = dir;
+            if (ready) {
+                const cost = this.lastClimbMove < 0 ? CLIMB_UP_COST :
+                    this.lastClimbMove === 0 ? CLIMB_STILL_COST : 0;
+                this.stamina = Math.max(0, this.stamina - cost * dt);
+                if (!this.stamina) this.endClimb();
             }
         }
 
@@ -1539,26 +1658,7 @@
                     this.superJump();        // 水平冲 + 土狼期跳 → super / hyper
                     return;
                 }
-                if (this.dashDir.x === 0 && this.dashDir.y === -1) {
-                    // 纯上冲：贴墙跳 → wallbounce（上斜不行，这是社区最常见的误解）
-                    if (this.wallCheck(+1)) { this.superWallJump(-1); return; }
-                    if (this.wallCheck(-1)) { this.superWallJump(+1); return; }
-                } else {
-                    if (this.wallCheck(+1)) { this.wallJump(+1); return; }
-                    if (this.wallCheck(-1)) { this.wallJump(-1); return; }
-                }
-            }
-
-            // —— 冲刺中抓墙 → 转 Climb ——
-            if (input.grabHeld && !this.onGround) {
-                const wi = this.getWallInfo();
-                const grabDir = (wi.onLeft && this.dashDir.x <= 0) ? -1 :
-                                (wi.onRight && this.dashDir.x >= 0) ? +1 : 0;
-                if (grabDir !== 0) {
-                    this.dashSpeedSet = false;
-                    this.beginClimb(grabDir);   // 原作：Dash → Climb 直切，不经 Normal
-                    return;
-                }
+                if (this.tryWallJump(input, this.superWallJumpAngleCheck)) return;
             }
 
             // 冲刺结束。浮点容差：9 帧 @60Hz 累加后会剩 +2e-17（正数），需用 abs 容差
@@ -1582,14 +1682,8 @@
             if (input.jumpPressed) {
                 if (this.onGround) {
                     this.jump();
-                } else if (this.wallCheck(+1)) {
-                    if (this.facing === +1 && input.grabHeld && this.stamina > 0) {
-                        this.climbWallDir = +1; this.climbJump();
-                    } else this.wallJump(-1);
-                } else if (this.wallCheck(-1)) {
-                    if (this.facing === -1 && input.grabHeld && this.stamina > 0) {
-                        this.climbWallDir = -1; this.climbJump();
-                    } else this.wallJump(+1);
+                } else {
+                    this.tryWallJump(input, false);
                 }
                 this.jumpBufferTimer = 0;              // 原作 Input.Jump.ConsumeBuffer()
                 this.setState(ST_NORMAL);
@@ -1657,6 +1751,7 @@
         // ===== 原作 Boost(Booster) / RedBoost(Booster) → Boost(4) =====
         // booster：{ x, y } = 目标脚底坐标（原作 boostTarget = booster.Center；本引擎以脚底为原点）
         boost(booster, red) {
+            this.clearRemainder();
             this.setState(ST_BOOST);
             this.vx = 0; this.vy = 0;                      // Speed = Vector2.Zero
             this.boostTarget = { x: booster.x, y: booster.y };
@@ -1689,6 +1784,7 @@
 
         // ===== 原作 RedDashBegin / RedDashUpdate / RedDashCoroutine =====
         beginRedDash() {
+            this.dashBufferTimer = 0;
             this.setState(ST_RED_DASH);
             this.dashSpeedSet = false;
             this.freezeTimer = FREEZE_TIME;                 // Celeste.Freeze(.05f)
@@ -1721,29 +1817,7 @@
                 if (input.jumpPressed && this.jumpGraceTimer > 0 && !this.ducking) { this.superJump(); return; }
             }
 
-            // get_SuperWallJumpAngleCheck：|DashDir.X| <= 0.2 && DashDir.Y <= -0.75（近垂直向上）
-            if (this.superWallJumpAngleCheck) {
-                if (input.jumpPressed) {
-                    if (this.wallCheck(+1)) { this.superWallJump(-1); return; }
-                    if (this.wallCheck(-1)) { this.superWallJump(+1); return; }
-                }
-                return;   // 纯上红冲不再走下面的普通墙跳分支
-            }
-
-            if (input.jumpPressed) {
-                if (this.wallCheck(+1)) {
-                    if (this.facing === +1 && input.grabHeld && this.stamina > 0) {
-                        this.climbWallDir = +1; this.climbJump();
-                    } else this.wallJump(-1);
-                    return;
-                }
-                if (this.wallCheck(-1)) {
-                    if (this.facing === -1 && input.grabHeld && this.stamina > 0) {
-                        this.climbWallDir = -1; this.climbJump();
-                    } else this.wallJump(+1);
-                    return;
-                }
-            }
+            if (input.jumpPressed) this.tryWallJump(input, this.superWallJumpAngleCheck);
         }
 
         // 原作 get_SuperWallJumpAngleCheck：|DashDir.X| <= 0.2 && DashDir.Y <= -0.75
@@ -1753,25 +1827,20 @@
 
         // ===== 共享：物理后处理（位移、着地、动画、头发）=====
         postPhysics(dt, input) {
-            const halfBody = 4;
+            const halfBody = BODY_HALF_W;
 
-            // ===== 水平：原作 MoveH 的 OnCollideH =====
-            // wallCollideFn(edgeX, y, dir) 返回"被撞墙面的 x"，null 表示没撞。
-            let blocked = null;   // 撞到的墙面 x
-            if (this.wallCollideFn && this.state !== ST_CLIMB && this.vx !== 0) {
-                const dir = Math.sign(this.vx);
-                blocked = this.wallCollideFn(this.x + this.vx * dt + dir * halfBody, this.y, dir);
-            }
-
-            const collidedH = blocked !== null;   // 本帧是否发生水平碰撞（OnCollideH）
+            // MoveH 在墙面前停住，角修正和梦块探针均从实际接触点出发。
+            let blocked = this.state !== ST_CLIMB && this.moveH(this.vx * dt);
 
             // 原作 Dash corner correction（OnCollideH）：水平冲撞边沿时上下挪 ≤4px 继续走
             // 安装版 IL：StDash 与 StRedDash 共用该角修正分支
-            if (blocked !== null && (this.state === ST_DASH || this.state === ST_RED_DASH) && this.vy === 0) {
+            if (blocked && (this.state === ST_DASH || this.state === ST_RED_DASH) && this.vy === 0) {
                 const dir = Math.sign(this.vx);
                 let fixed = false;
                 for (let i = 1; i <= DASH_CORNER_CORRECTION && !fixed; i++) {
                     for (let j = 1; j >= -1; j -= 2) {
+                        if (j < 0 && this.ceilingFn && this.ceilingFn(this.x, this.y - i) != null) continue;
+                        if (j > 0 && this.groundYFn(this.x) < this.y + i) continue;
                         if (this.wallCollideFn(this.x + dir * (1 + halfBody), this.y + i * j, dir) === null) {
                             this.y += i * j;
                             this.x += dir;
@@ -1780,27 +1849,24 @@
                         }
                     }
                 }
-                if (fixed) blocked = null;
+                if (fixed) blocked = false;
             }
 
             // 原作 OnCollideH 内的 DreamDashCheck(UnitX * Sign(Speed.X))：
             // ★ 调用点在 DashCorrectCheck 角修正之后（player_collide_il.txt L137d99-137db5）
-            if (collidedH && this.dreamDashCheck(Math.sign(this.vx), 0)) {
-                const dir = Math.sign(this.vx);
-                if (blocked !== null) this.x = dir > 0 ? blocked - halfBody : blocked + halfBody;
+            if (blocked && this.dreamDashCheck(Math.sign(this.vx), 0)) {
                 this.beginDreamDash();
                 this.updateSharedVisuals(dt);
                 return;
             }
 
-            if (blocked !== null) {
+            if (blocked) {
                 const dir = Math.sign(this.vx);
                 // 原作 Speed retention：撞墙记录速度，0.06s 内墙消失可返还
                 if (this.wallSpeedRetentionTimer <= 0) {
                     this.wallSpeedRetained = this.vx;
                     this.wallSpeedRetentionTimer = WALL_SPEED_RETENTION_TIME;
                 }
-                this.x = dir > 0 ? blocked - halfBody : blocked + halfBody;
                 this.vx = 0;
                 this.wallSlideDir = dir;
                 this.dashAttackTimer = 0;      // 原作：撞墙清 DashAttacking 窗口
@@ -1810,8 +1876,6 @@
                     this.vy = 0;
                     this.beginHitSquash();
                 }
-            } else {
-                this.x += this.vx * dt;
             }
 
             // 原作 Player.Update 每帧重算：Speed.Y >= 0 且脚下有实心 → onGround。
@@ -1820,52 +1884,40 @@
 
             // ===== 垂直：Dash Floor Snapping（原作 Update 内）=====
             // 水平冲（DashDir.Y == 0）离地 ≤3px 时吸附到地面
-            if (!this.onGround && this.dashAttacking && this.dashDir.y === 0 &&
+            if (!this.onGround && this.dashAttacking && this.dashDir.x !== 0 && this.dashDir.y === 0 &&
                 (this.state === ST_DASH || this.state === ST_RED_DASH)) {
                 const fy = this.groundYFn(this.x);
-                if (fy - this.y > 0 && fy - this.y <= DASH_V_FLOOR_SNAP_DIST) this.y = fy;
+                if (fy >= this.y && fy - this.y <= DASH_V_FLOOR_SNAP_DIST && this.vy === 0) {
+                    this.y = fy;
+                    this.remainder.y = 0;
+                    this.onGround = true;
+                }
             }
 
-            this.y += this.vy * dt;
-
-            // ===== 天花板：原作 OnCollideV 的 Speed.Y < 0 分支 =====
-            // 安装版 IL 逐条：num = UpwardCornerCorrection(4)，纵向冲刺时 5；
-            //   ① Speed.X <= 0.01 → 向 -i 试探 Position + (-i,-1)，空则平移过去继续上升；
-            //   ② Speed.X >= -0.01 → 向 +i 同理；
-            //   ③ 都不行 → 撞停，且 varJumpTimer < 0.15 时清 0（不然会贴顶持续上浮）。
-            // 旧版完全没有这一段：向上跳会直接穿头。
-            if (this.vy < 0 && this.ceilingFn) {
-                const cy = this.ceilingFn(this.x, this.y);
-                if (cy !== null && this.y - BODY_H <= cy) {
-                    let num = UPWARD_CORNER_CORRECTION;
-                    if (this.dashAttacking && Math.abs(this.vx) < 0.01) num = 5;
-                    let fixed = false;
-                    if (this.vx <= 0.01) {
-                        for (let i = 1; i <= num && !fixed; i++) {
-                            if (this.ceilingFn(this.x - i, this.y - 1) === null) {
-                                this.x -= i; this.y -= 1; fixed = true;
-                            }
+            const hitVertical = this.moveV(this.vy * dt);
+            if (hitVertical && this.vy < 0) {
+                const limit = this.dashAttacking && Math.abs(this.vx) < 0.01 ? 5 : UPWARD_CORNER_CORRECTION;
+                let fixed = false;
+                for (const dir of [-1, 1]) {
+                    if (dir * this.vx < -0.01) continue;
+                    for (let i = 1; i <= limit; i++) {
+                        if (this.ceilingFn(this.x + dir * i, this.y - 1) != null) continue;
+                        if (!this.moveHExact(dir * i)) {
+                            this.y -= 1;
+                            fixed = true;
                         }
+                        break;
                     }
-                    if (!fixed && this.vx >= -0.01) {
-                        for (let i = 1; i <= num && !fixed; i++) {
-                            if (this.ceilingFn(this.x + i, this.y - 1) === null) {
-                                this.x += i; this.y -= 1; fixed = true;
-                            }
-                        }
-                    }
-                    if (!fixed) {
-                        this.y = cy + BODY_H;          // 脚底贴到天花板下方
-                        this.vy = 0;
-                        if (this.varJumpTimer < UPWARD_CORRECTION_VARJUMP) this.varJumpTimer = 0;
-                    }
-                    // 原作 OnCollideV(向上)：角修正与 varJumpTimer 清零之后才 DreamDashCheck(UnitY*Sign(Speed.Y))
-                    // （player_collide_il.txt L138102-13811e 位于向上角修正之后；否则擦边沿会误进梦境）
+                    if (fixed) break;
+                }
+                if (!fixed) {
                     if (this.dreamDashCheck(0, -1)) {
                         this.beginDreamDash();
                         this.updateSharedVisuals(dt);
                         return;
                     }
+                    this.vy = 0;
+                    if (this.varJumpTimer < UPWARD_CORRECTION_VARJUMP) this.varJumpTimer = 0;
                 }
             }
 
@@ -1874,7 +1926,7 @@
             // 原作 OnCollideV(向下) 的入口条件只有 Speed.Y > 0（IL：ldfld Speed.Y / ble → 跳过），
             // 与上一帧是否 OnGround 无关。站在梦境块顶按「下 + 冲刺」时，DashUpdate 让 Speed.Y = 240，
             // MoveV 立刻撞到块顶 → 必须同样走 OnCollideV，才能在分支内执行 DreamDashCheck(UnitY)。
-            const downHit = this.vy > 0 && this.y >= gy;
+            const downHit = this.vy > 0 && (hitVertical || this.y >= gy);
             if (this.onGround && !downHit) {
                 if (gy - this.y > 2) {
                     this.onGround = false;
@@ -1889,16 +1941,19 @@
                 //   if (State == StDash || (State == StRedDash && !dashStartedOnGround))
                 let fixed = false;
                 if (this.state === ST_DASH || (this.state === ST_RED_DASH && !this.dashStartedOnGround)) {
-                    if (this.vx <= 0) {
-                        for (let i = -1; i >= -DASH_CORNER_CORRECTION && !fixed; i--)
-                            if (this.groundYFn(this.x + i) > this.y + 1) { this.x += i; this.y += 1; fixed = true; }
+                    for (const dir of [-1, 1]) {
+                        if (dir * this.vx < 0) continue;
+                        for (let i = 1; i <= DASH_CORNER_CORRECTION; i++) {
+                            if (this.groundYFn(this.x + dir * i) <= this.y + 1) continue;
+                            if (!this.moveHExact(dir * i)) {
+                                this.y += 1;
+                                this.onGround = false;
+                                fixed = true;
+                            }
+                            break;
+                        }
+                        if (fixed) break;
                     }
-                    if (!fixed && this.vx >= 0) {
-                        for (let i = 1; i <= DASH_CORNER_CORRECTION && !fixed; i++)
-                            if (this.groundYFn(this.x + i) > this.y + 1) { this.x += i; this.y += 1; fixed = true; }
-                    }
-                    // 角修正成功 → 原作 MoveHExact + MoveVExact 后直接 return，不再走 DreamDashCheck / 落地
-                    if (fixed) gy = this.groundYFn(this.x);
                 }
                 // 原作顺序：角修正 → DreamDashCheck(UnitY*Sign(Speed.Y)) → DashSlide / 落地 / FootstepRipple
                 if (!fixed && this.dreamDashCheck(0, Math.sign(this.vy) || 1)) {
@@ -2254,5 +2309,5 @@
         src.start();
     }
 
-    window.CelesteCharacter = { create, Character, ANIMS, HAIR, ST, STATE_NAMES, playBubbleReturn };
+    window.CelesteCharacter = { create, createFixedStep, Character, ANIMS, HAIR, ST, STATE_NAMES, playBubbleReturn };
 })();

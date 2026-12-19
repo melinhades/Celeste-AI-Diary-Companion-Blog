@@ -26,7 +26,7 @@
 <body>
 <canvas id="stage"></canvas>
 <div id="hud">
-    <b>人物引擎 v4 · Climb + Dash + Boost</b> <i>（逐行对齐 Player.cs / 安装版 IL · D14–D22 已修）</i><br>
+    <b>人物操作练习 · 60 Hz</b> <i>（抓墙静止后按 C，再按离墙方向试试）</i><br>
     A / D 移动 · C 跳 <i>（缓冲 0.08s · 土狼 0.1s · 可变跳高）</i><br>
     S 蹲下 / 空中快落 · W 抬头 · F 强风 · R 复位<br>
     <b class="wall-hint">Z 抓墙攀爬 · X 冲刺（方向键瞄准 8 向）· 蹲下+X 蹲冲</b><br>
@@ -41,7 +41,7 @@
     <label><input id="debug" type="checkbox"> 显示节点 / 锚点</label>
 </div>
 <script src="js/celeste-hair.js?v=20261109a"></script>
-<script src="js/celeste-character.js?v=20261118a"></script>
+<script src="js/celeste-character.js?v=20261215b"></script>
 <script>
 (function () {
     const cv = document.getElementById('stage');
@@ -70,7 +70,7 @@ addEventListener('keydown', e => {
     }
 });
 addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
-addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; jumpEdge = dashEdge = false; });
 
 window.__demo = {
     keys,
@@ -82,9 +82,9 @@ window.__demo = {
 
 // ===== 场地几何（实心方块集合）=====
 // 1 单位 = 原作 1 像素，y 向下，脚底 y = 0 为地面。
-// 每个方块有左右两个竖直面，都可以被 G 抓取攀爬。
+// 每个方块有左右两个竖直面，都可以被 Z 抓取攀爬。
 const GROUND = 0;
-const BODY_H = 30;          // 角色身体高度（用于判断墙面是否覆盖身体）
+const BODY_H = 11;          // 角色身体高度（用于判断墙面是否覆盖身体）
 const BODY_HALF_W = 4;      // 与引擎 postPhysics 的 halfBody 保持一致
 
 const BLOCKS = [
@@ -167,7 +167,9 @@ function resetMadeline() {
     const S = CelesteCharacter.ST;
     madeline.x = -60; madeline.y = GROUND;
     madeline.vx = 0; madeline.vy = 0;
-    madeline.state = S.Normal;
+    madeline.setState(S.Normal);
+    madeline.resetMovementInput();
+    jumpEdge = dashEdge = false;
     madeline.maxFall = 160;
     madeline.dashes = 1;
     madeline.lastDashes = 1;
@@ -175,18 +177,11 @@ function resetMadeline() {
     madeline.stamina = 110;
     madeline.climbWallDir = 0;
     madeline.climbNoMoveTimer = 0;
-    madeline.dashCooldownTimer = 0;
-    madeline.dashRefillCooldownTimer = 0;
-    madeline.dashAttackTimer = 0;
-    madeline.dashTime = 0;
-    madeline.dashSpeedSet = false;
-    madeline.freezeTimer = 0;
     madeline.ducking = false;
     madeline.hairFlashTimer = 0;
     madeline.scaleX = 1; madeline.scaleY = 1;
     madeline.dashTrail.length = 0;
     // D14–D22 新增状态字段复位
-    madeline.dashDir = { x: 0, y: 0 };
     madeline.lastAim = { x: 0, y: 1 };
     madeline.boostRed = false;
     madeline.boostTime = 0;
@@ -198,16 +193,8 @@ function resetMadeline() {
     madeline.explodeLaunchBoostSpeed = 0;
     madeline.hitSquashNoMoveTimer = 0;
     madeline.wasDashB = false;
-    madeline.hopWaitX = 0;
-    madeline.wallBoostTimer = 0;
-    madeline.wallSpeedRetentionTimer = 0;
     madeline.wallSlideTimer = 1.2;
     madeline.wallSlideDir = 0;
-    madeline.jumpBufferTimer = 0;
-    madeline.jumpGraceTimer = 0;
-    madeline.varJumpTimer = 0;
-    madeline.forceMoveX = 0;
-    madeline.forceMoveXTimer = 0;
     madeline.onGround = true;
     madeline.hair.setColor('normal');
     madeline.hair.reset(madeline.x, madeline.y, madeline.facing);
@@ -259,6 +246,7 @@ async function main() {
     // Madeline 地面 + 墙检测（方块集合）
     madeline.setGround(groundAt);
     madeline.setWallAt(wallNearAt);
+    madeline.setSolidPoint((x, y) => BLOCKS.some(b => x >= b.x1 && x < b.x2 && y >= b.y1 && y < b.y2));
     madeline.setWallCollideFn(wallCollidesAt);
     badeline.setWallAt(wallNearAt);
     badeline.setWallCollideFn(wallCollidesAt);
@@ -266,9 +254,7 @@ async function main() {
     madeline.onLand = vy => { if (vy >= 80) spawnDust(madeline.x, madeline.y, 8, 1.8); };
 
     let last = 0, wasGround = true;
-    function frame(ts) {
-        const dt = last ? Math.min((ts - last) / 1000, 0.05) : 1 / 60;
-        last = ts;
+    const advance = CelesteCharacter.createFixedStep(function (dt) {
         badT += dt;
 
         const input = {
@@ -280,7 +266,7 @@ async function main() {
             jumpPressed: jumpEdge,
             grabHeld: !!keys['z'],
             grabPressed: keys['z'],
-            dashPressed: dashEdge,
+            dashPressed: dashEdge, dashHeld: !!keys['x'],
             aimX: (() => {
                 const dpad = (keys['arrowright'] ? 1 : 0) - (keys['arrowleft'] ? 1 : 0);
                 if (dpad !== 0) return dpad;
@@ -340,6 +326,11 @@ async function main() {
             if (d.life <= 0) dust.splice(i, 1);
         }
 
+    });
+
+    function frame(ts) {
+        advance(last ? (ts - last) / 1000 : 1 / 60);
+        last = ts;
         // ===== 渲染 =====
         ctx.clearRect(0, 0, cv.width, cv.height);
         const toScreen = toScreenFactory();
@@ -413,6 +404,7 @@ async function main() {
             `ground=${m.onGround ? 1 : 0} facing=${m.facing} wallDir=${m.climbWallDir || m.wallSlideDir}\n` +
             `stam=${m.stamina.toFixed(0).padStart(3)} dashes=${m.dashes}/${m.maxDashes} cd=${m.dashCooldownTimer.toFixed(2)} atk=${m.dashAttackTimer.toFixed(2)}\n` +
             `dashDir=(${m.dashDir.x.toFixed(2)},${m.dashDir.y.toFixed(2)}) dt=${m.dashTime.toFixed(2)} speedSet=${m.dashSpeedSet ? 1 : 0} freeze=${m.freezeTimer.toFixed(2)}\n` +
+            `buffer(ms) jump=${Math.round(m.jumpBufferTimer * 1000)} dash=${Math.round(m.dashBufferTimer * 1000)} turn=${Math.round(m.wallBoostTimer * 1000)}\n` +
             `boost=${m.boostRed ? 'red' : '-'} t=${(m.boostTime || 0).toFixed(2)} squash=${(m.hitSquashNoMoveTimer || 0).toFixed(2)}\n` +
             `scale=(${m.scaleX.toFixed(2)},${m.scaleY.toFixed(2)}) duck=${m.ducking ? 1 : 0} hair=${m.hair.colorIdx}`;
 

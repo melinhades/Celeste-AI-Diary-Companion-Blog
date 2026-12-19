@@ -184,6 +184,16 @@ public class MilvusVectorStore implements VectorStore {
     }
 
     @Override
+    public void purgeDiary(String userId, String diaryId) {
+        relational.invalidate(userId);
+        try {
+            gateway.delete(VectorCollection.DIARY, userId, diaryId);
+        } catch (Exception e) {
+            throw new IllegalStateException("日记索引清理失败", e);
+        }
+    }
+
+    @Override
     public void invalidate(String userId) {
         relational.invalidate(userId);
     }

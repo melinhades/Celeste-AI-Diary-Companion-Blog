@@ -70,7 +70,8 @@
             if (done) done();
         }
         a.onended = fin;
-        a.volume = vol;
+        a.baseVolume = vol;
+        a.volume = vol * (window.CxWaterAudio ? window.CxWaterAudio.volume() : 1);
         try { a.currentTime = 0; } catch (e) { /* 尚未可 seek，从头播即可 */ }
         curAudio = a;
         var p = a.play();
@@ -173,6 +174,9 @@
     }
 
     window.CxGrannyLaugh = {
+        setVolume: function (v) {
+            if (curAudio) curAudio.volume = curAudio.baseVolume * v;
+        },
         play: play,
         start: start,
         stop: stop,

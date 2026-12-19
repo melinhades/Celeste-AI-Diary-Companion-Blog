@@ -37,6 +37,7 @@ public class RoundtableSession {
      * 会议状态纯内存，该开关重启即失效（回到默认隐私）。
      */
     private volatile boolean publicVisible = false;
+    private volatile boolean publicContextSafe;
 
     /** owner 的 SSE 连接是否还活着（断连则引擎停止） */
     private volatile boolean ownerConnected = true;

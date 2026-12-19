@@ -1166,11 +1166,11 @@ function playWallCollideAt(edgeX, feetY, dir) {
   var rr = playBandY(feetY), y0 = feetY - 10.5, y1 = feetY - 0.5;
   var tx;
   if (dir > 0) {
-    if (edgeX >= ROOM_W) return ROOM_W;
-    tx = Math.floor(edgeX / TILE);
+    if (edgeX > ROOM_W) return ROOM_W;
+    tx = Math.floor((edgeX - 0.001) / TILE);
     for (var ty = rr[0]; ty <= rr[1]; ty++) if (playTile(tx, ty)) return tx * TILE;
   } else {
-    if (edgeX <= 0) return 0;
+    if (edgeX < 0) return 0;
     tx = Math.floor(edgeX / TILE);
     for (var ty2 = rr[0]; ty2 <= rr[1]; ty2++) if (playTile(tx, ty2)) return (tx + 1) * TILE;
   }
@@ -1212,11 +1212,9 @@ function playCeilingY(x, feetY) {
       if (best === null || bottom > best) best = bottom;
     }
   }
-  // 梦块底面：必须用「身体盒上移 1px 后与之重叠」语义（同 internet_cafe 注释），
-  // 否则上冲刺撞块底时不会触发 dreamDashCheck
-  var headUp = head - 1, feetUp = feetY - 1;
+  // feetY 已是引擎逐像素上探的目标位置。
   if (x + 4 > DREAM.x && x - 4 < DREAM.x + DREAM.w &&
-      DREAM.y + DREAM.h > headUp && DREAM.y < feetUp) {
+      DREAM.y + DREAM.h > head && DREAM.y < feetY) {
     var db = DREAM.y + DREAM.h;
     if (best === null || db > best) best = db;
   }
@@ -1237,6 +1235,9 @@ function playEnsureLoaded() {
     ch.setWallCollideFn(playWallCollideAt);
     ch.setCeiling(playCeilingY);
     ch.setBodySolid(playBodySolid);
+    ch.setSolidPoint((x, y) => x < 0 || x >= ROOM_W ||
+      playTile(Math.floor(x / TILE), Math.floor(y / TILE)) ||
+      (x >= DREAM.x && x < DREAM.x + DREAM.w && y >= DREAM.y && y < DREAM.y + DREAM.h));
     ch.setDreamBlockFn(playDreamAt);
     ch.dreamDashEnabled = true;
     // 落地尘：判定与铭记页一致（落地竖向速度 >= 80），观感见 playDustSpawn
@@ -1262,11 +1263,12 @@ function playPlace(ch) {
   ch.x = PLAY_SPAWN.x; ch.y = PLAY_SPAWN.y;
   ch.vx = 0; ch.vy = 0; ch.facing = -1;
   ch.scaleX = 1; ch.scaleY = 1; ch.spriteY = 0;
-  ch.dashTime = 0; ch.dashAttackTimer = 0;
+  ch.ducking = false;
   ch.dashes = ch.maxDashes;
   ch.stamina = 110;
   ch.onGround = false;
-  if (window.CelesteCharacter.ST && ch.setState) ch.setState(window.CelesteCharacter.ST.Normal);
+  ch.setState(window.CelesteCharacter.ST.Normal);
+  ch.resetMovementInput();
   if (ch.hair) ch.hair.reset(ch.x, ch.y, ch.facing);
   ch.sprite.play('idle');
   PLAY.feetPrev = ch.y;
@@ -1328,6 +1330,7 @@ function playCamUpdate(dt) {
   if (PLAY.camLift === PLAY.camLiftTo) cam.y = PLAY.camLift === 1 ? PLAY_CAM_DIVE : PLAY_CAM_REST;
   if (SCENE.onCam) { try { SCENE.onCam(); } catch (e2) { /* ignore */ } }
 }
+var advancePlay = window.CelesteCharacter && CelesteCharacter.createFixedStep(playUpdate);
 function playUpdate(dt) {
   if (!PLAY.active) return;
   var ch = PLAY.ch;
@@ -1342,7 +1345,7 @@ function playUpdate(dt) {
     left: !!playKeys.left, right: !!playKeys.right,
     up: !!playKeys.up, down: !!playKeys.down,
     jumpHeld: !!playKeys.jump, jumpPressed: !!playKeys.jumpEdge,
-    dashPressed: !!playKeys.dashEdge, grabHeld: !!playKeys.grab,
+    dashPressed: !!playKeys.dashEdge, dashHeld: !!playKeys.dash, grabHeld: !!playKeys.grab,
     aimX: (playKeys.right ? 1 : 0) - (playKeys.left ? 1 : 0),
     aimY: (playKeys.down ? 1 : 0) - (playKeys.up ? 1 : 0)
   };
@@ -1935,7 +1938,7 @@ function update(dt) {
   updateParts(dt);
   updateCamShake(dt);
   playCamUpdate(dt);
-  playUpdate(dt);
+  if (PLAY.active && advancePlay) advancePlay(dt);
   updatePlayDust(dt);
 }
 

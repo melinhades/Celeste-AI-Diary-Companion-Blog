@@ -136,20 +136,26 @@ public class DiaryController {
         return diaryService.featherKeyword();
     }
 
-    /**
-     * v1 扩展：用户反馈（👍👎）
-     * 前端 Madeline 消息旁的反馈按钮点击后调用，轻量实现：按 sessionId 找最后一条日志写入 feedback 字段。
-     */
+    /** A vote is scoped to the authenticated account, session and delivered reply. */
     @PostMapping("companion/feedback")
     public Result companionFeedback(@RequestBody java.util.Map<String, String> body) {
         String sessionId = body.get("sessionId");
         String feedback = body.get("feedback");
-        if (sessionId == null || feedback == null) {
-            return Result.fail(400, "缺少 sessionId 或 feedback");
-        }
         SysUser me = UserThreadLocal.get();
-        if (me == null) return Result.fail(401, "未登录");
-        chatLogService.recordFeedbackBySession(me.getId(), sessionId, feedback);
+        if (me == null) return Result.fail(401, "Unauthorized");
+        long replyId;
+        try {
+            replyId = Long.parseLong(body.get("replyId"));
+        } catch (NumberFormatException e) {
+            return Result.fail(400, "Invalid replyId");
+        }
+        if (replyId <= 0 || sessionId == null || sessionId.trim().isEmpty()
+                || !("👍".equals(feedback) || "👎".equals(feedback))) {
+            return Result.fail(400, "Invalid feedback");
+        }
+        if (!chatLogService.recordFeedback(me.getId(), sessionId, replyId, feedback)) {
+            return Result.fail(404, "Reply unavailable");
+        }
         return Result.success(null);
     }
 

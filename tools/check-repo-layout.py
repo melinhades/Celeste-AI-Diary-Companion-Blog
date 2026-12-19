@@ -38,7 +38,7 @@ TOOLS = ROOT / "tools"
 # 根目录「应该常驻」的文件：构建入口、许可证、对外文档、质量配置。
 CORE = {
     ".gitignore", "CONTRIBUTING.md", "CONTRIBUTING.src.md",
-    "Dockerfile", "LICENSE", "README.md", "README.src.md",
+    "AGENTS.md", "Dockerfile", "LICENSE", "README.md", "README.src.md",
     "TROUBLESHOOTING.md", "pom.xml", "qodana.yaml",
     "checkstyle.xml", "checkstyle-suppressions.xml", "spotbugs-excludes.xml",
 }
@@ -170,7 +170,7 @@ def check() -> int:
 def selftest() -> int:
     cases = [
         ("白名单外文件会被拦", unknown_root_files(["pom.xml", "random.patch"]) == ["random.patch"]),
-        ("常驻文件不误报", unknown_root_files(["README.md", "checkstyle.xml"]) == []),
+        ("常驻文件不误报", unknown_root_files(["AGENTS.md", "README.md", "checkstyle.xml"]) == []),
         ("历史遗留不误报", unknown_root_files(["blog_backup.sql"]) == []),
         ("断链会被识别", broken_doc_links("[x](nope.md)", DOCS) == ["nope.md"]),
         ("外链不参与检查", markdown_links("[a](https://example.com) [b](#top)") == []),

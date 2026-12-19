@@ -145,6 +145,68 @@ window.CampfireAudio = (function () {
     var app = document.getElementById('cxApp');
     if (!app) return;   // 非 App 页：只取用上面的 CassetteAudio
 
+    var toggle = document.getElementById('cxToggle');
+    function showSources(open) {
+        app.hidden = !open;
+        toggle.setAttribute('aria-expanded', String(open));
+        toggle.textContent = open ? '音源 ▴' : '音源 ▾';
+    }
+    showSources(window.innerHeight >= 560);
+    toggle.addEventListener('click', function () { showSources(app.hidden); });
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && !app.hidden) {
+            showSources(false);
+            toggle.focus();
+        }
+    });
+
+    // 所有源共享滤波器，切换场景不重置潜水状态，也不打断无缝循环。
+    var submerged = false, lowpass, foam;
+    function mixer(c) {
+        if (!lowpass) {
+            lowpass = c.createBiquadFilter();
+            lowpass.type = 'lowpass';
+            lowpass.Q.value = -3;
+            lowpass.frequency.value = submerged ? 820 : c.sampleRate / 2;
+            lowpass.connect(c.destination);
+        }
+        return lowpass;
+    }
+    window.GaplessAudio.setOutput(mixer);
+    window.CxWaterAudio = {
+        volume: effVol,
+        depth: function (under) {
+            if (submerged === under) return;
+            submerged = under;
+            if (!lowpass) return;
+            var c = lowpass.context;
+            lowpass.frequency.setTargetAtTime(under ? 820 : c.sampleRate / 2,
+                c.currentTime, under ? 0.045 : 0.075);
+        },
+        // 本仓库没有独立的 water_in/out 采样。复用短噪声，滤波扫频模拟入水与出水。
+        splash: function (enter, strength) {
+            if (!playing || !effVol() || !lowpass) return;
+            var c = lowpass.context, t = c.currentTime;
+            if (!foam) {
+                foam = c.createBuffer(1, Math.ceil(c.sampleRate * 0.4), c.sampleRate);
+                var samples = foam.getChannelData(0);
+                for (var i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+            }
+            var source = c.createBufferSource(), band = c.createBiquadFilter(), gain = c.createGain();
+            source.buffer = foam;
+            band.type = 'bandpass';
+            band.frequency.setValueAtTime(enter ? 2400 : 550, t);
+            band.frequency.exponentialRampToValueAtTime(enter ? 350 : 3100, t + 0.19);
+            gain.gain.setValueAtTime(0, t);
+            gain.gain.linearRampToValueAtTime(0.11 * strength * effVol(), t + 0.012);
+            gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+            source.connect(band);
+            band.connect(gain);
+            gain.connect(lowpass);
+            source.start();
+        }
+    };
+
     var AMB = 'ambience/';
     // 单曲场景（一个文件循环到底）
     var SINGLES = {
@@ -311,6 +373,8 @@ window.CampfireAudio = (function () {
             roots[i].classList.toggle('is-live', on && playing);
             if (roots[i].hasAttribute('data-src')) {
                 roots[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+            } else {
+                roots[i].querySelector('.sc-head').setAttribute('aria-pressed', String(on));
             }
         }
     }
@@ -571,6 +635,7 @@ window.CampfireAudio = (function () {
     /* ---------- 音量：一条口径管到底（静音 = 乘 0） ---------- */
     function applyVolumes() {
         var v = effVol();
+        if (window.CxGrannyLaugh) window.CxGrannyLaugh.setVolume(v);
         if (amb) amb.setVolume(v);
         window.CassetteAudio.setVolume(v);
         window.CampfireAudio.setVolume(v * 0.38);   // 篝火做底噪，永远压一头
@@ -598,9 +663,9 @@ window.CampfireAudio = (function () {
 
     /* ---------- 事件：单曲 / 磁带行 ---------- */
     app.addEventListener('click', function (e) {
-        var row = e.target.closest ? e.target.closest('.src-row') : null;
+        var row = e.target.closest('.src-row, .sc-head');
         if (!row) return;
-        var key = row.getAttribute('data-src');
+        var key = row.dataset.src || row.parentElement.dataset.scene;
         if (cur === key) { playing ? doPause() : doPlay(); return; }
         activate(key);
     });

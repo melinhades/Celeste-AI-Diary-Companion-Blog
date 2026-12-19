@@ -23,6 +23,9 @@ window.GaplessAudio = (function () {
     var ok = !!VC;
     var ctx = null;
     var cache = {};
+    // 可选的页面混音总线，在创建首个音源前注册。默认直连。
+    var output = null;
+    function destination(c) { return output ? output(c) : c.destination; }
 
     function ac() {
         if (!ok) return null;
@@ -155,7 +158,7 @@ window.GaplessAudio = (function () {
                     }
                 }
                 buf = b;
-                if (!gain) { gain = c.createGain(); gain.connect(c.destination); }
+                if (!gain) { gain = c.createGain(); gain.connect(destination(c)); }
                 gain.gain.cancelScheduledValues(c.currentTime);
                 gain.gain.setValueAtTime(vol, c.currentTime);
                 node = c.createBufferSource();
@@ -224,7 +227,7 @@ window.GaplessAudio = (function () {
         function later(ms, fn) { timers.push(setTimeout(fn, Math.max(0, ms))); }
 
         function ensureGain(c) {
-            if (!gain) { gain = c.createGain(); gain.connect(c.destination); }
+            if (!gain) { gain = c.createGain(); gain.connect(destination(c)); }
             try {
                 gain.gain.cancelScheduledValues(c.currentTime);
                 gain.gain.setValueAtTime(vol, c.currentTime);
@@ -426,5 +429,5 @@ window.GaplessAudio = (function () {
         };
     }
 
-    return { loop: mkLoop, sequence: mkSequence };
+    return { loop: mkLoop, sequence: mkSequence, setOutput: function (fn) { output = fn; } };
 })();

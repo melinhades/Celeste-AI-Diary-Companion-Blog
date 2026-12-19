@@ -43,7 +43,7 @@ window.DiaryApi = (function () {
      */
     function postSse(path, payload, onEvent, externalCtrl) {
         var emit = typeof onEvent === 'function' ? onEvent : function () {};
-        if (typeof fetch !== 'function') {
+        if (typeof apiFetch !== 'function' || !BASE_URL) {
             emit({ type: 'error', data: '网络错误' });
             return Promise.resolve();
         }
@@ -77,7 +77,7 @@ window.DiaryApi = (function () {
         }
 
         armStall();
-        return fetch((typeof BASE_URL !== 'undefined' ? BASE_URL : '') + path, {
+        return apiFetch(path, {
             method: 'POST',
             headers: headers,
             signal: ctrl ? ctrl.signal : undefined,

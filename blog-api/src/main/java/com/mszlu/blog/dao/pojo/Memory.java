@@ -12,6 +12,9 @@ public class Memory {
 
     private String userId;
 
+    /** 来源日记，历史及对话提取的记录可为空。 */
+    private String sourceDiaryId;
+
     /** 一条记忆："用户在等甲方的尾款，很焦虑" */
     private String content;
 

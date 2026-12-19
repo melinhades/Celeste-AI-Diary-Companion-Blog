@@ -558,7 +558,7 @@ async function loadEmo(emo) {
     for (let i = 1; i <= 10; i++)
       rels.push(`${g}/${emo}_${g}_${String(i).padStart(2,"0")}.wav`);
   const bufs = await Promise.all(rels.map(async rel => {
-    try { const r = await fetch(`sounds/${emo}/${rel}`); if (!r.ok) return null;
+    try { const r = await fetch(`celeste-sounds/madeline/${emo}/${rel}`); if (!r.ok) return null;
       return await ctx.decodeAudioData(await r.arrayBuffer());
     } catch { return null; }
   }));

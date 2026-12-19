@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS `diary_chat_log` (
   `roundtable_sync`   TINYINT(1) UNSIGNED      NOT NULL DEFAULT 0 COMMENT '是否同步圆桌结论',
 
   -- 用户反馈
+  `feedback_at` DATETIME NULL,
   `user_feedback`     VARCHAR(8)               DEFAULT NULL COMMENT '👍/👎/NULL',
 
   -- 性能与状态

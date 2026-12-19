@@ -119,11 +119,31 @@ class RoundtableControllerTest {
     }
 
     @Test
+    void privateOrUnknownSourceBlocksPublication() {
+        RoundtableEngine real = new RoundtableEngine();
+        com.mszlu.blog.service.MemoryService memory = org.mockito.Mockito.mock(com.mszlu.blog.service.MemoryService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(real, "memoryService", memory);
+        org.springframework.test.util.ReflectionTestUtils.setField(real, "agentTraceService",
+                org.mockito.Mockito.mock(com.mszlu.blog.service.AgentTraceService.class));
+        for (String source : java.util.List.of("diary", "memory", "unknown", "lore")) {
+            RoundtableSession s = makeSession("a", "RUNNING", "Tester", "topic");
+            when(memory.searchContext(s.getUserId(), s.getTopic(), 6))
+                    .thenReturn(java.util.List.of(new com.mszlu.blog.vo.ContextChunk(source, "marker", "", 1)));
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(real, "retrieveReferences", s);
+            assertEquals("lore".equals(source), s.isPublicContextSafe());
+        }
+    }
+
+    @Test
     void setPublic_owner_togglesVisibility() throws Exception {
         RoundtableSession s = makeSession("a", "RUNNING", "Tester", "议题A");
         s.setUserId("100");
         sessions.put("a", s);
 
+        mockMvc.perform(post("/roundtable/a/public")
+                        .contentType("application/json").content("{\"public\":true}"))
+                .andExpect(jsonPath("$.code").value(409));
+        s.setPublicContextSafe(true);
         mockMvc.perform(post("/roundtable/a/public")
                         .contentType("application/json")
                         .content("{\"public\":true}"))
@@ -131,6 +151,12 @@ class RoundtableControllerTest {
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.public").value(true));
         assertTrue(s.isPublicVisible());
+        s.getBus().subscribe(new org.springframework.web.servlet.mvc.method.annotation.SseEmitter(), false);
+        s.getBus().subscribe(new org.springframework.web.servlet.mvc.method.annotation.SseEmitter(), true);
+        mockMvc.perform(post("/roundtable/a/public")
+                        .contentType("application/json").content("{\"public\":false}"))
+                .andExpect(jsonPath("$.success").value(true));
+        assertTrue(!s.isPublicVisible() && s.getBus().observerCount() == 0 && s.getBus().subscriberCount() == 1);
     }
 
     @Test

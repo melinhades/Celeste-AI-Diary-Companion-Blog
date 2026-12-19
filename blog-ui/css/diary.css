@@ -876,6 +876,20 @@ body::before {
 .book-page .gridzone { position:absolute; display:grid; }
 .book-page .gridzone i { cursor:pointer; border-radius:2px; transition:background .25s, box-shadow .25s; }
 .book-page .gridzone i.on { background:rgba(255,214,90,.7); box-shadow:0 0 6px rgba(255,227,109,.8); }
+.draft-controls {
+    position:fixed; top:16px; left:116px; right:84px; margin:auto;
+    display:flex; align-items:center; justify-content:center; gap:6px;
+    max-width:calc(100vw - 200px); width:max-content;
+    text-align:center; pointer-events:none; z-index:6;
+}
+.draft-controls > * {
+    padding:5px 9px; border-radius:6px;
+    background:rgba(38,30,49,.9); color:#fff; font:13px/1.45 'CelesteZH',sans-serif;
+}
+#cancelDiaryEdit { pointer-events:auto; white-space:nowrap; border:1px solid currentColor; cursor:pointer; }
+#draftStatus:empty { display:none; }
+@media (max-width:480px) { .draft-controls { flex-direction:column; } }
+#draftStatus.error { background:#802f45; }
 .book-dots { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); margin:0; z-index:6; pointer-events:auto; }
 /* ===== 封面日期（Renogare，每天刷新） ===== */
 .book-cover { cursor:pointer; }

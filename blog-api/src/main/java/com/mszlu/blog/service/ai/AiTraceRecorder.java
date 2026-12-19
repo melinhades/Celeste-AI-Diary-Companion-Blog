@@ -69,7 +69,7 @@ public class AiTraceRecorder {
             CURRENT.set(state);
             return true;
         } catch (Exception e) {
-            log.warn("AI 追踪开启失败 scene={}: {}", scene, e.getMessage());
+            log.warn("AI 追踪开启失败 scene={}: {}", scene, e.getClass().getSimpleName());
             CURRENT.remove();
             return false;
         }
@@ -99,7 +99,7 @@ public class AiTraceRecorder {
             trace.setError(truncate(error == null ? null : String.valueOf(error.getMessage()), MAX_ERROR));
             traceMapper.updateById(trace);
         } catch (Exception e) {
-            log.warn("AI 追踪落库失败 traceId={}: {}", state.traceId, e.getMessage());
+            log.warn("AI 追踪落库失败 traceId={}: {}", state.traceId, e.getClass().getSimpleName());
         }
     }
 
@@ -146,7 +146,7 @@ public class AiTraceRecorder {
                 state.title = truncate(last.getContent(), 120);
             }
         } catch (Exception e) {
-            log.debug("AI 追踪 LLM 步骤失败: {}", e.getMessage());
+            log.debug("AI 追踪 LLM 步骤失败: {}", e.getClass().getSimpleName());
         } finally {
             if (owner) {
                 end(error == null, error);
@@ -169,7 +169,7 @@ public class AiTraceRecorder {
                     null, null, System.currentTimeMillis() - startedAt,
                     error == null ? OK : FAIL, error, meta);
         } catch (Exception e) {
-            log.debug("AI 追踪 embed 步骤失败: {}", e.getMessage());
+            log.debug("AI 追踪 embed 步骤失败: {}", e.getClass().getSimpleName());
         } finally {
             if (owner) {
                 end(error == null, error);
@@ -211,7 +211,7 @@ public class AiTraceRecorder {
                     null, safeHits.isEmpty() ? null : maxScore,
                     System.currentTimeMillis() - startedAt, OK, null, stepMeta);
         } catch (Exception e) {
-            log.debug("AI 追踪 retrieval 步骤失败: {}", e.getMessage());
+            log.debug("AI 追踪 retrieval 步骤失败: {}", e.getClass().getSimpleName());
         } finally {
             if (owner) {
                 end(true, null);
@@ -232,7 +232,7 @@ public class AiTraceRecorder {
                 state.score = value;
             }
         } catch (Exception e) {
-            log.debug("AI 追踪 score 步骤失败: {}", e.getMessage());
+            log.debug("AI 追踪 score 步骤失败: {}", e.getClass().getSimpleName());
         }
     }
 
@@ -255,7 +255,7 @@ public class AiTraceRecorder {
             addStep(state, type, name, null, null, null, null,
                     System.currentTimeMillis() - startedAt, OK, null, meta);
         } catch (Exception e) {
-            log.debug("AI 追踪 mark 失败: {}", e.getMessage());
+            log.debug("AI 追踪 mark 失败: {}", e.getClass().getSimpleName());
         }
     }
 

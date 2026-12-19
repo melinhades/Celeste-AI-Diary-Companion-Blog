@@ -8,45 +8,24 @@
 <title>cassette.exe - BerryOS</title>
     <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
 <link rel="stylesheet" href="css/common.css?v=20261128b">
-<link rel="stylesheet" href="css/cassette.css?v=20261126g">
+<link rel="stylesheet" href="css/cassette.css?v=20261215c">
 
     <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
 <body>
-<!-- 第六章 cassette 场景背景（bgs/06，仅背景层） -->
-<div class="cx-bg" aria-hidden="true">
-    <div class="cx-bg-layer cx-bg-bg0"></div>
-    <div class="cx-bg-layer cx-bg-bg1"></div>
-    <div class="cx-bg-layer cx-bg-fx1"></div>
-    <div class="cx-bg-layer cx-bg-bg2"></div>
-    <div class="cx-bg-layer cx-bg-fx2"></div>
-</div>
-<!-- 第六章 lvl_b-00 房间层：bgs/06 视差之上的 bg 瓦片 + 前景地形 + 老奶奶/光柱/瀑布（叠加，不替换上一轮背景） -->
-<canvas class="cx-room" id="cxRoom" aria-hidden="true"></canvas>
-<!-- 第六章 lvl_b-00 水层：叠加在房间地形之上 -->
-<canvas class="cx-water" id="cxWater" aria-hidden="true"></canvas>
 <div class="cx-wrap">
     <header class="cx-top">
         <a class="cx-back" href="berryos.html" title="返回桌面">‹ 返回桌面</a>
         <h1 class="cx-title">cassette<span>.exe</span></h1>
-        <span class="cx-sub">环境混音台 · AMBIENCE DECK</span>
+        <button type="button" id="cxToggle" aria-controls="cxApp" aria-expanded="true">音源 ▴</button>
     </header>
-
     <div class="cx-main">
-        <!-- 左：磁带机面板 -->
         <aside class="cx-deck">
-            <span class="screw tl" aria-hidden="true"></span>
-            <span class="screw tr" aria-hidden="true"></span>
-            <span class="screw bl" aria-hidden="true"></span>
-            <span class="screw br" aria-hidden="true"></span>
-
-            <p class="deck-brand">BERRY · SOUND<span>MODEL C-1988</span></p>
-
             <div class="cx-window">
                 <div class="cx-tape" id="cxTape">
                     <img id="cxTapeImg" src="celeste-collectables/cassette/idle00.png" alt="磁带" decoding="async" loading="lazy">
                 </div>
-                <span class="win-caption">SIDE A · 环境循环</span>
+
             </div>
 
             <p class="cx-now" id="cxNow">
@@ -69,32 +48,27 @@
                 <button class="cx-mute" id="cxMute" type="button" aria-pressed="false" title="静音 (M)">MUTE</button>
             </div>
 
-            <p class="cx-hint">空格 播放/暂停 · M 静音 · 对准面板 ↑↓ 调音量</p>
         </aside>
-
-        <!-- 右：音源与场景控制 -->
-        <section class="cx-sources" id="cxApp">
-            <p class="cx-lbl">音源 · SELECT A TAPE</p>
-
+        <section class="cx-sources" id="cxApp" aria-label="选择环境声">
             <button class="src-row" type="button" data-src="cassette">
                 <span class="sr-mark" aria-hidden="true"></span>
                 <span class="sr-name">磁带</span>
-                <span class="sr-tag">intro → loop → outro</span>
+
             </button>
 
             <button class="src-row" type="button" data-src="campfire">
                 <span class="sr-mark" aria-hidden="true"></span>
                 <span class="sr-name">篝火</span>
-                <span class="sr-tag">campfire_start → loop</span>
+
             </button>
 
             <!-- 破窗：三档风 -->
             <div class="scene" data-scene="window">
-                <div class="sc-head">
+                <button type="button" class="sc-head">
                     <span class="sr-mark" aria-hidden="true"></span>
                     <span class="sr-name">破窗</span>
                     <span class="sr-tag" id="winTag">大风</span>
-                </div>
+                </button>
                 <div class="seg" role="group" aria-label="风力">
                     <button type="button" class="on" data-win="large">大风</button>
                     <button type="button" data-win="small1">小风 ①</button>
@@ -104,11 +78,11 @@
 
             <!-- 瀑布：大小 + 远近 + 深浅 实时混音 -->
             <div class="scene" data-scene="waterfall">
-                <div class="sc-head">
+                <button type="button" class="sc-head">
                     <span class="sr-mark" aria-hidden="true"></span>
                     <span class="sr-name">瀑布</span>
                     <span class="sr-tag" id="wfTag">大瀑布 · 走近 50%</span>
-                </div>
+                </button>
                 <div class="seg" role="group" aria-label="瀑布规模">
                     <button type="button" class="on" data-size="big">大瀑布</button>
                     <button type="button" data-size="small">小瀑布</button>
@@ -123,53 +97,38 @@
                 </div>
             </div>
 
-            <p class="cx-lbl gap">其他场景 · FIELD</p>
+
 
             <button class="src-row" type="button" data-src="hot">
                 <span class="sr-mark" aria-hidden="true"></span>
-                <span class="sr-name">热浪</span><span class="sr-tag">hot.wav</span>
+                <span class="sr-name">热浪</span>
             </button>
             <button class="src-row" type="button" data-src="lava">
                 <span class="sr-mark" aria-hidden="true"></span>
-                <span class="sr-name">岩浆之门</span><span class="sr-tag">lavagate_idle.wav</span>
+                <span class="sr-name">岩浆之门</span>
             </button>
             <button class="src-row" type="button" data-src="mirror">
                 <span class="sr-mark" aria-hidden="true"></span>
-                <span class="sr-name">镜之房间</span><span class="sr-tag">mirror_sequence.wav</span>
+                <span class="sr-name">镜之房间</span>
             </button>
             <button class="src-row" type="button" data-src="under">
                 <span class="sr-mark" aria-hidden="true"></span>
-                <span class="sr-name">水下</span><span class="sr-tag">underwater.wav</span>
+                <span class="sr-name">水下</span>
             </button>
+            <p class="cx-hint">A D 移动　W S 浮潜　C 跳跃　X 冲刺</p>
         </section>
     </div>
 </div>
 
 <canvas id="cxMadeline" aria-hidden="true"></canvas>
-<!-- 彩蛋热区：跟着老奶奶的头肩走（点她 → 笑十秒），平时不可见 -->
-<div class="cx-egg-hot" id="cxEggHot" aria-hidden="true" hidden></div>
+<button type="button" class="cx-egg-hot" id="cxEggHot" aria-label="逗老奶奶笑" hidden></button>
 
-<!-- 第六章 CH6_OLDLADY：老奶奶 × Madeline 对话层（走近 NPC 按 ↑ / 点提示） -->
-<div class="cx-dlg" id="cxDlg" role="dialog" aria-live="polite" hidden>
-    <div class="cx-dlg-box">
-        <img class="cx-dlg-face" id="cxDlgFace" src="Atlases/Portraits/granny/normal00.png" alt="" aria-hidden="true" loading="lazy" decoding="async">
-        <div class="cx-dlg-main">
-            <p class="cx-dlg-name" id="cxDlgName">老奶奶</p>
-            <p class="cx-dlg-text"><span id="cxDlgText"></span><i class="cx-dlg-caret" id="cxDlgCaret" hidden></i></p>
-            <span class="cx-dlg-more" aria-hidden="true"></span>
-        </div>
-    </div>
-</div>
-<button class="cx-talk" id="cxTalk" type="button" hidden>↑ 交谈</button>
-
-<script src="js/gapless-audio.js?v=20261028b"></script>
-<script src="js/cassette.js?v=20261028b"></script>
-<script src="js/cassette-bg.js?v=20261108a"></script>
+<script src="js/gapless-audio.js?v=20261215c"></script>
+<script src="js/cassette.js?v=20261215c"></script>
 <script src="js/lib/sfx.js?v=20261109a"></script>
 <script src="js/celeste-hair.js?v=20261109a"></script>
-<script src="js/celeste-character.js?v=20261118a"></script>
-<script src="js/cassette-madeline.js?v=20261126g"></script>
-<script src="js/cassette-granny-laugh.js?v=20261126g"></script>
-<script src="js/cassette-dialog.js?v=20261126g"></script>
+<script src="js/celeste-character.js?v=20261215b"></script>
+<script src="js/cassette-madeline.js?v=20261215c"></script>
+<script src="js/cassette-granny-laugh.js?v=20261215c"></script>
 </body>
 </html>

@@ -1,10 +1,26 @@
-# 项目上下文速记（PROJECT CONTEXT）
+# 项目记忆 · Celeste 博客与 AI 日记
 
-> 用途：新会话 / 上下文丢失时，让 AI 用 3 分钟恢复对项目的认知。
-> 最后核对：2026-12-08（结构层：工具目录统一、docs 导航、布局契约；业务主线见 §9）
-> 维护方式：结构或主线发生变化时更新本文件；日常琐碎改动不必写。
+## 快速恢复
 
----
+> 2026-12-15 根据 `72812e9` 核对目录、页面入口、路由和 CI。模块、调用链或运行方式变化时更新本文。临时进度、进程状态与密钥不写入长期记忆。
+
+1. **确认现场**。在仓库根目录运行 `git status --short --branch`、`git log -5 --oneline`。用 `git diff --stat` 和 `git diff --cached --stat` 区分未暂存与已暂存的改动。保留已有工作，结合用户交接信息确定本次任务。
+2. **定位模块**。前端从 `blog-ui/<页面>.html` 的脚本标签查起，普通请求看 `js/api.js`，流式请求还要搜 `apiFetch`、`EventSource`。后端从 `blog-api/src/main/java/com/mszlu/blog/` 查起，启动类为 `BlogAPP`（8888）。后台独立启动，入口为 `blog-admin` 中的 `AdminApp`（8889）。
+3. **按任务选读**。下表 JS 文件位于 `blog-ui/js/`，控制器位于对应模块的 `controller/`。
+
+| 任务 | 代码入口与调用链 |
+|---|---|
+| 日记草稿、恢复、换号 | `diary.js` → `js/lib/diary-draft.js`。保存与困境检测共用本页输入，离线回归见 §11 |
+| 日记陪写、断流 | `diary.js` → `/diary/companion/stream` → `DiaryController` → `impl/DiaryServiceImpl`。补帧见 §6 和 [断流续读](断流续读.md) |
+| Madeline 工具调用 | `diary.js` → `/agent/madeline/stream` → `AgentController` → `service/ai/madeline/` |
+| 长期记忆、召回 | `impl/MemoryServiceImpl.searchContext()` → `service/vector/`。先确认生效的 profile 和向量存储，见 [分块与检索](分块与检索.md) |
+| 多角色圆桌 | `roundtable-1/2/3.js` → `RoundtableController` → `service/ai/roundtable/RoundtableEngine`。角色提示词在 `resources/prompts/roundtable/` |
+| 人物操作手感 | `celeste-character.js` 负责输入缓冲、跳跃、冲刺和攀爬。各场景用 `createFixedStep` 推进物理。见 [角色引擎规格与验证](../specs/celeste-character-engine/spec.md)，回归命令为 `node --test blog-ui/tests/character-movement.test.js` |
+| BerryOS 白噪音 | `cassette.html` → `cassette.js`（混音台和水下滤波，使用 `gapless-audio.js` 的可选输出）→ `cassette-madeline.js`（场景、水、角色）和 `cassette-granny-laugh.js`（点击笑声）。不加载对话层。见 [Cassette 测试交接](CASSETTE_TEST.md) |
+| 文章发布与阅读 | `write.html`、`article.html` → `/articles` → `ArticleController` → `impl/ArticleServiceImpl`。自定义 SQL 查 `resources/com/mszlu/blog/dao/mapper/ArticleMapper.xml` |
+| 后台权限、AI 调用记录 | `blog-admin/src/main/java/com/mszlu/blog/admin/` 下的 `config/SecurityConfig` 和 `controller/AiTraceAdminController` |
+
+改前端先看 §4 的资源版本规则，改后端按 §8、§11 选测试。更多专题见 [文档导航](README.md)。
 
 ## 1. 一句话定位
 
@@ -19,7 +35,7 @@
 |---|---|---|
 | `blog-api`（核心 API） | Java 17 + Spring Boot 3.2.6 + MyBatis-Plus 3.5.11 | **8888** |
 | `blog-admin`（后台） | Spring Boot + Spring Security（表单登录 + RBAC） | **8889** |
-| `blog-ui`（前端） | 原生 HTML/CSS/JS + 全局版 Vue3，**无构建**，静态直开 | 任意静态服务 |
+| `blog-ui`（前端） | 原生 HTML/CSS/JS + 全局版 Vue3，**无构建**，通过 HTTP 访问 | 任意静态服务 |
 
 - 存储：MySQL（库名 `blog`，表前缀 `ms_`）；Redis 用于 token/缓存。
 - AI：OpenAI 兼容协议，默认 SiliconFlow（Qwen2.5-7B 对话 + bge-m3 向量）；本机可用智谱 GLM-4.7-Flash 作主对话。
@@ -65,22 +81,25 @@ blog/
 ## 4. 前端约定（最容易踩坑的地方）
 
 - **无构建**：改完刷新即可。`index.html` 等通过 `<script src="js/x.js?v=YYYYMMDDx">` 指纹破缓存；**改 JS 必须同步改 `?v=`**，否则线上/本地看到旧代码（`js/api.js`、`js/seed.js` 的指纹是大坑）。
-- 大页面按功能拆多个 JS：`diary-1.js` / `diary-2.js`、`index-1.js` / `index-2.js`、`roundtable-1..3.js` 等；同名 `diary.js` 也存在，改之前先确认页面到底引了哪个。
-- `js/api.js` 是唯一请求入口：`api(path, method, body, timeoutMs)`，自动带 `Authorization`=localStorage `token`；BASE_URL 逻辑为 localhost/127.0.0.1 → `http://localhost:8888`，否则 → `https://api.instapix.icu`。
+- 大页面按功能拆多个 JS：`diary-1.js` / `diary-2.js`、`index-1.js` / `index-2.js`、`roundtable-1..3.js` 等；日记页依次加载 `diary.js`、`diary-1.js`、`diary-2.js`，三者都生效。
+- 普通请求用 `api(path, method, body, timeoutMs)`，上传和 POST 流用 `apiFetch`。`js/api.js` 中的 `resolveApiBase` 只允许 HTTP localhost / 127.0.0.1 访问 `http://localhost:8888`，HTTPS 主站 `instapix.icu` 和 `www.instapix.icu` 访问正式 API。其他来源默认禁用后端。新增测试环境时同时核对 HTTP、EventSource、WebSocket 和后端来源白名单。
+- 保存请求携带草稿版本 requestId。DiaryWrites 使用 ms_diary_receipt 在主库事务内去重，ms_diary_cleanup 记录待清理的外部日记向量。删除在主库事务清日记、分片及有 source_diary_id 的独立记忆，迟到的索引写入须验证日记仍存在。历史无来源记忆保留。初始化见 sql/diary-writes.sql 与 SchemaInitializer。
+- 日记登录后以 `/users/currentUser` 返回的 ID 定位 `diaryDraft:v1:<id>`。同一令牌已验证过且浏览器支持 Web Crypto 时，网络中断可凭摘要读取本机草稿。编辑时 250 ms 防抖，隐藏或离开时补写。切换账号禁止旧页继续发送请求。另一个标签页修改了本机版本时，先复制当前内容再刷新。
+- 旧版 `diaryUnsaved`、`jbook-*` 没有可靠归属，不自动迁移、不扫描、不清除。仅在本人独用且确认归属的原设备上，可从浏览器开发者工具的「应用 → 本地存储」查看原站点旧值，手动复制自己确认的内容。草稿是浏览器本地明文，使用共享设备时应隔离浏览器配置文件。
 - 页面 ↔ 主脚本：
 
 | 页面 | 主要脚本 |
 |---|---|
 | `index.html` 首页 | `index-1/2.js`、`index-bird.js`、`seed.js` |
-| `diary.html` 日记本 | `diary-1/2.js`、`write-madeline.js`、`feather-game.js`、`badeline-panel.js` |
+| `diary.html` 日记本 | `diary.js`、`diary-1/2.js`、`feather-game.js`、`badeline-panel.js` |
 | `shelf.html` 书架/梦境/心之门 | `shelf.js`、`celeste-mirror*.js`、`badeline-crawlout.js`、`dream-birds.js` |
-| `write.html` 写作 | `write-1/2/3.js`、`celeste-hair.js`、`bird-motion.js` |
+| `write.html` 写作 | `write-1/2/3.js`、`write-madeline.js` |
 | `shop.html` Oshiro 旅馆 | `shop.js` |
 | `me.html` 个人空间 | `me.js` |
 | `roundtable.html` AI 圆桌 | `roundtable-1..3.js` + scenes/portraits/sfx/voice |
-| `celeste-farewell-remembered-demo.html` 聊天室（当前入口） | `messages.js` |
-| `berryos.html` 桌面 + PPT 播放 | `pptgen.js`、`cassette*.js` |
-| `payphone.html` / `sing-v5.html` 唱歌 | `payphone.js`、`sing-v5.js`、`melody.js` |
+| `messages.html`、`celeste-farewell-remembered-demo.html` 聊天室 | 共用 `messages.js`，后者还加载 `memorial-multiplayer.js` |
+| `berryos.html` 桌面 + PPT 播放 | `pptgen.js`、页面内联逻辑 |
+| `payphone.html` / `sing.html` 唱歌 | `payphone.js`、`sing-v5.js`、`melody.js`、`sing-studio.js` |
 
 - 全局字体：**Renogare + CelesteZH**；只有 `#gameDialogName` 用 Press Start 2P。
 - 素材路径陷阱：`celeste-sounds/madeline/...` 中间有 `madeline/` 一层。
@@ -96,7 +115,7 @@ blog/
 
 - **AiClient**：OpenAI 兼容统一出口，主模型 / fast 模型（情绪抽取、意图分类等前处理）/ embedding 三套端点可分别配置。内置：全局最小间隔节流（`ai.min-interval-ms`）、429 指数退避（2s→4s→8s）、熔断（5 次失败开 30s）、仅 5xx/超时重试。
 - **BYOK（用户自带 Key）**：`ms_sys_user.api_key / api_provider`，为空回落系统 Key；`api-key-setup-enhanced.html` 负责录入 + 探测。
-- **PromptBuilder**：所有提示词集中地（chat、日记陪写、明信片、Oshiro、Badeline…）。改人设/口径先来这里。
+- **PromptBuilder**：常用提示词构建入口（chat、日记陪写、明信片、Oshiro、Badeline…）。改人设/口径先来这里。
 - **Madeline Agent**（`service/ai/madeline/`）：工具调用循环 + SSE（step/emotion/delta），已接润色工具。
 - **圆桌引擎**（`service/ai/roundtable/`）：Session CAS 起跑门、连接代际（防旧连接误杀新连接）、3 秒重连宽限回放、分块推送 + 前端按自然节奏打字、ConsensusTracker 提取共识/分歧。
 - **情绪体系有两套，别混**：日记页 7 值（默认/可爱/不安/不开心/惊讶/怨恨/无语，非法回落默认）；Badeline 15 态（回复前缀 `[emotion:xxx]` 驱动立绘 + 语音）。
@@ -126,27 +145,18 @@ blog/
 - 测试：`blog-api/src/test` 下 50+ 个测试类，覆盖鉴权链、圆桌引擎、情绪管线、RAG 打分、向量兜底、SSE 回放、静态资源门禁（`WebAssetVersionTest`）、架构约束（`ArchitectureTest`）。
 - **`RoundtableEngineE2eTest` 不依赖外部 AI**：它用脚本化 `ScriptedAiClient`，纯内存可跑。CI 里若仍写着「依赖外部 AI 所以跳过」，那是旧注释，别照抄。
 - 评测：`ContextRetentionBenchTest` 默认跑并出 `target/context-retention-report.md`；`EvalSummaryTest` 出 `target/eval-summary.md`；`RAGEvalTest` 需 `-Deval=true`；`LlmJudgeBlindEvalTest` 是 opt-in 骨架（`-Deval.judge=true`），**尚未接线，开启会显式抛错**。汇总见 `docs/EVAL_RESULTS.md`。
-- CI：`.github/workflows/ci.yml`（JDK17 + `mvn clean verify -B`）、`qodana_code_quality.yml`（Qodana 基线扫描）。
+- CI：`.github/workflows/ci.yml`（Node 22 跑角色移动、请求环境、台词分段，JDK 17 排除 `RoundtableEngineE2eTest`，完整参数见工作流）、`qodana_code_quality.yml`（Qodana 基线扫描）。
 
-## 9. 当前工作区状态（截至 2026-12-03，未提交）
+## 9. 近期已入库的变更
 
-**两条未提交主线叠在一起，提交时务必分块**，别一把 `git add .`：
+| 提交 | 已落地内容 |
+|---|---|
+| `134df2c` | Milvus 云端验证与生产默认切换，实际启用条件见 §6 |
+| `d6ebbbf` | SSE 续读、OpenAPI、评测汇总与静态资源检查 |
+| `c2269ed`、`74083c4` | 分享页 `blog-ui/promo.html`、预览素材 `blog-ui/promo/`、无扩展名推广链接 |
+| `72812e9` | 统一工具目录、文档导航、仓库布局检查 |
 
-1. **四页 AI 延迟优化 + Milvus/Zilliz 验证**（更早的会话，约 25 个文件）：
-   `AiClient`（预算分档 / embed LRU / 降级链）、`RoundtableEngine`（流式主持、旁路线程池隔离）、
-   `DiaryServiceImpl`（SSE 早启）、`diary.js`（铭记预热）、`SdkMilvusGateway`、
-   `application.properties` / `config/application-local.properties`、多个测试存根。
-   详见 `.trae/specs/ai-latency-four-pages.md`。
-2. **六项迭代收口**（本轮，2026-12-03）：
-   - README / README.src Roadmap 改纯文本并与代码对齐（383 用例、勾掉已完成项、删微服务拆分）。
-   - 向量：`prod` 默认 milvus + `MilvusEnabledCondition` 配置守卫；MySQL 版加 2000 候选钳制、512 缓存片上限、lore ORDER BY。
-   - SSE：`SseReplayMirror` / `RedisSseReplayMirror`（默认关）+ `SseReplaySnapshot`；后端首帧 `meta`；前端 `diary.js` 断流先试 replay（指纹 `v=20261203a`）。
-   - 评测：`EvalSummaryTest` → `target/eval-summary.md`；`docs/EVAL_RESULTS.md`；`LlmJudgeBlindEvalTest` opt-in 骨架。
-   - 前端维护面：6 个零引用 demo 页归档到 `blog-ui/_demos/`（带 `<base href="../">`）、`tools/bump-asset-version.py`、`WebAssetVersionTest` 扩展。
-   - OpenAPI：父 pom 锁 springdoc 2.3.0、blog-api 加依赖、`OpenApiConfig`、dev 开 / prod 关、`OpenApiContractTest`。
-
-**注意**：`LlmJudgeBlindEvalTest` 是未接线的骨架，别在文档里声称「双盲 Δ 已有数字」。
-**8888 后端仍是旧代码，要重启才生效。**
+用 `git show --stat <提交号>` 查询所涉文件。当前待办以本次任务和工作区为准。
 
 ## 10. 协作铁律（血泪教训，改代码前必看）
 
@@ -170,13 +180,17 @@ mvn clean verify -B                                 # 编译+单测+Checkstyle+S
 mvn test -pl blog-api -Dtest=ClassName              # 单个测试
 python tools/check-repo-layout.py --check           # 根目录/工具目录/文档导航布局门禁（CI 同款）
 
-# 前端（无构建，任选其一）
-cd blog-ui && npx serve . -l 8080
-python -m http.server 8080
+# 前端回归（仓库根目录）
+node --test blog-ui/tests/character-movement.test.js blog-ui/tests/api-environment.test.js
+node blog-ui/tests/madeline-segmentation-invariants.js
+# 本地可选，需 Python playwright 和 Chromium。静态页面及合成请求全部拦截，无需后端
+python tools/test-diary-drafts.py
 
-# 数据库
-mysql -uroot -p1234 blog < blog_backup.sql
+# 前端（仓库根目录运行，浏览器打开 http://localhost:8080/）
+python -m http.server 8080 --bind 127.0.0.1 --directory blog-ui
 ```
+
+**本地运行注意**：先确认 MySQL、Redis 及 §7 的配置。仅 `localhost` 和 `127.0.0.1` 会让 `api.js` 选用本机 API，局域网 IP 和 Pages 预览域名默认不访问后端。根目录 `blog_backup.sql` 含 `DROP TABLE`，只在确认可清空的隔离库中导入。增量变更查 `blog-api/src/main/resources/sql/`、`db/` 和 `SchemaInitializer`。
 
 ## 12. 文档索引（已存在，别重复造）
 

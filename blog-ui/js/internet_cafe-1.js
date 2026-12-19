@@ -474,19 +474,19 @@
     var y0 = feetY - 11 + 0.5, y1 = feetY - 0.5;
     var rr = wallOverlapsY(y0, y1);
     if (dir > 0) {
-      if (edgeX >= ROOM.w) return ROOM.w;
-      var tx = Math.floor(edgeX / TILE);
+      if (edgeX > ROOM.w) return ROOM.w;
+      var tx = Math.floor((edgeX - 0.001) / TILE);
       for (var ty = rr[0]; ty <= rr[1]; ty++) {
         if (solidTile(tx, ty)) return tx * TILE;
       }
-      if (frontWallBlocks(edgeX, edgeX + 1, y0, y1)) return FRONT_WALL.x0;
+      if (frontWallBlocks(edgeX - 1, edgeX, y0, y1)) return FRONT_WALL.x0;
     } else {
-      if (edgeX <= 0) return 0;
+      if (edgeX < 0) return 0;
       var tx2 = Math.floor(edgeX / TILE);
       for (var ty2 = rr[0]; ty2 <= rr[1]; ty2++) {
         if (solidTile(tx2, ty2)) return (tx2 + 1) * TILE;
       }
-      if (frontWallBlocks(edgeX - 1, edgeX, y0, y1)) return FRONT_WALL.x0 + FRONT_WALL.w;
+      if (frontWallBlocks(edgeX, edgeX + 1, y0, y1)) return FRONT_WALL.x0 + FRONT_WALL.w;
     }
     // 果冻侧面：朝块内推进的边一旦进入矩形就贴住对应面
     if (jellySolid() && y1 > JELLY.y && y0 < JELLY.y + JELLY.h &&
@@ -544,16 +544,13 @@
         if (bottom > head + 0.01 && (best === null || bottom < best)) best = bottom;
       }
     }
-    if (frontWallOn && x + 4 > FRONT_WALL.x0 && x - 4 < FRONT_WALL.x0 + FRONT_WALL.w) {
+    if (frontWallBlocks(x - 4, x + 4, head, feetY)) {
       var fb = FRONT_WALL.y0 + FRONT_WALL.h;
       if (fb > head + 0.01 && (best === null || fb < best)) best = fb;
     }
-    // 果冻底面（块体向上弹时会把站在上面的人带起来，撞头也算）
-    // ★ 必须用「身体盒上移 1px 后与之重叠」的语义（原作 CollideCheck<Solid>(Position - UnitY)），
-    //   否则站在块顶时块底会被当成头顶天花板 → 一按跳就被压回去（不能跳的根因）
-    var headUp = head - 1, feetUp = feetY - 1;
+    // 引擎传入的 feetY 已是下一像素的位置，避免再向上多探一次。
     if (jellySolid() && x + 4 > JELLY.x && x - 4 < JELLY.x + JELLY.w &&
-        JELLY.y + JELLY.h > headUp && JELLY.y < feetUp) {
+        JELLY.y + JELLY.h > head && JELLY.y < feetY) {
       var jb = JELLY.y + JELLY.h;
       if (best === null || jb < best) best = jb;
     }
@@ -561,12 +558,19 @@
     for (var dc = 0; dc < DREAM_BLOCKS.length; dc++) {
       var dbc = DREAM_BLOCKS[dc];
       if (x + 4 > dbc.x && x - 4 < dbc.x + dbc.w &&
-          dbc.y + dbc.h > headUp && dbc.y < feetUp) {
+          dbc.y + dbc.h > head && dbc.y < feetY) {
         var dcb = dbc.y + dbc.h;
         if (best === null || dcb < best) best = dcb;
       }
     }
     return best;
+  }
+
+  function solidPoint(x, y) {
+    if (solidTile(Math.floor(x / TILE), Math.floor(y / TILE))) return true;
+    if (frontWallBlocks(x, x + 1, y, y + 1)) return true;
+    function inside(b) { return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h; }
+    return (jellySolid() && inside(JELLY)) || DREAM_BLOCKS.some(inside);
   }
 
   function bodySolid(x, feetY) {
@@ -781,7 +785,8 @@
 
   // 原作 ShakeOffPlayer：把骑乘者踢出攀爬/站立态并直接给速度（Player.StateMachine.State = 0）
   function shakeOffPlayer(lift) {
-    if (!m) return;
+    if (!windUpPlayerCheck()) return;   // 已经主动跳离或冲走，不再被远程改速
+    m.lift.time = 0;
     m.setState(CelesteCharacter.ST.Normal);
     m.vx = lift.x;
     m.vy = lift.y;
@@ -790,18 +795,18 @@
   }
 
   // 移动块体并把玩家一起处理：顶面骑乘者跟着走，非骑乘却重叠的按位移方向挤出
-  function moveJelly(dx, dy) {
+  function moveJelly(dx, dy, dt) {
     if (!dx && !dy) return;
     var oldTop = JELLY.y;
-    var riding = m && m.onGround &&
-      Math.abs(m.y - oldTop) < 1.5 && jellyOverX(m.x);
+    var riding = m && m.onGround && Math.abs(m.y - oldTop) < 1.5 && jellyOverX(m.x);
+    var holdingSide = m && m.state === CelesteCharacter.ST.Climb && windUpPlayerCheck();
     JELLY.x += dx;
     JELLY.y += dy;
     if (!m) return;
-    if (riding) {
+    if (riding || holdingSide) {
       m.x += dx;
-      m.y = JELLY.y;           // 脚底始终踩在新顶面
-      m.onGround = true;
+      m.y = riding ? JELLY.y : m.y + dy;
+      m.setLiftSpeed(dx / dt, dy / dt);
       return;
     }
     // 非骑乘但被块体压到：沿位移方向推出去
@@ -906,7 +911,7 @@
     if (JELLY.state === 0) {
       JELLY.moveSpeed = approach(JELLY.moveSpeed, 100, 400 * dt);
       var t0 = approachVec(JELLY.x, JELLY.y, JELLY.startX, JELLY.startY, JELLY.moveSpeed * dt);
-      moveJelly(t0.x - JELLY.x, t0.y - JELLY.y);
+      moveJelly(t0.x - JELLY.x, t0.y - JELLY.y, dt);
       JELLY.windUpProgress = approach(JELLY.windUpProgress, 0, dt);
       if (windUpPlayerCheck()) {
         JELLY.moveSpeed = 80;
@@ -935,7 +940,7 @@
       var inset = JELLY.iceMode ? 16 : JELLY_WIND_UP_DIST;
       var tx = JELLY.startX - JELLY.bounceDir.x * inset;
       var ty = JELLY.startY - JELLY.bounceDir.y * inset;
-      moveJellyToward(tx, ty, JELLY.moveSpeed * mult * dt);
+      moveJellyToward(tx, ty, JELLY.moveSpeed * mult * dt, dt);
       var dx1 = tx - JELLY.x, dy1 = ty - JELLY.y;
       var d1 = vecLen(dx1, dy1);
       // 原作：windUpProgress = ClampedMap(distance, 16, 2, 0, 1)
@@ -956,7 +961,7 @@
       JELLY.moveSpeed = approach(JELLY.moveSpeed, 140, 800 * dt);
       var bx = JELLY.startX + JELLY.bounceDir.x * JELLY_BOUNCE_DIST;
       var by = JELLY.startY + JELLY.bounceDir.y * JELLY_BOUNCE_DIST;
-      moveJellyToward(bx, by, JELLY.moveSpeed * dt);
+      moveJellyToward(bx, by, JELLY.moveSpeed * dt, dt);
       // 原作 bounceLift = SafeNormalize(target - pos) * Min(moveSpeed*3, 200)，X 再乘 0.75
       var liftSpeed = Math.min(JELLY.moveSpeed * 3, 200);
       var lift = safeNormalize(bx - JELLY.x, by - JELLY.y, JELLY.bounceDir.x, JELLY.bounceDir.y);
@@ -1000,13 +1005,13 @@
   }
 
   // 朝目标平移，横向位移乘 LiftSpeedXMult（0.75）
-  function moveJellyToward(toX, toY, maxStep) {
+  function moveJellyToward(toX, toY, maxStep, dt) {
     var dx = toX - JELLY.x, dy = toY - JELLY.y;
     var d = vecLen(dx, dy);
     if (d < 1e-5) return;
     var sx = d <= maxStep ? dx : dx / d * maxStep;
     var sy = d <= maxStep ? dy : dy / d * maxStep;
-    moveJelly(sx * JELLY_LIFT_X_MULT, sy);
+    moveJelly(sx * JELLY_LIFT_X_MULT, sy, dt);
   }
 
   // ===== 咖啡厅状态（原作 WaveDashTutorialMachine.Update）=====
@@ -1076,6 +1081,12 @@
   }
   // quiet=true：开局定位用，不放演出；quiet=false 仅手动重来（按 r）用瞬移。
   function respawn(quiet) {
+    m.cancelCassetteFly();
+    m.setState(CelesteCharacter.ST.Normal);
+    m.resetMovementInput();
+    jumpEdge = dashEdge = false;
+    m.onGround = true; m.ducking = false;
+    m.dashes = m.maxDashes; m.stamina = 110;
     m.x = SPAWN.x; m.y = SPAWN.y; m.vx = 0; m.vy = 0;
     feetPrev = SPAWN.y;
     m.scaleX = m.scaleY = 1; m.spriteY = 0;
@@ -1644,7 +1655,7 @@
       jumpHeld: !!keys[' '] || !!keys['c'],
       jumpPressed: jumpEdge,
       grabHeld: !!(keys['shift'] || keys['z']),
-      dashPressed: dashEdge,
+      dashPressed: dashEdge, dashHeld: !!(keys['x'] || keys['k']),
       aimX: (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0),
       aimY: (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0)
     };
@@ -1700,12 +1711,13 @@
     if (flash > 0) flash = Math.max(0, flash - dt * 1.5);
   }
 
+  var advance = CelesteCharacter.createFixedStep(tick);
   var last = 0;
   function frame(ts) {
     requestAnimationFrame(frame);
     var dt = last ? Math.min((ts - last) / 1000, 0.05) : 1 / 60;
     last = ts;
-    tick(dt);
+    advance(dt);
     render();
     updatePrompt();
   }
@@ -1730,6 +1742,7 @@
   m.setWallCollideFn(wallCollideAt);
   m.setCeiling(ceilingY);
   m.setBodySolid(bodySolid);
+  m.setSolidPoint(solidPoint);
   // ===== 梦境冲刺接线 =====
   m.setDreamBlockFn(dreamBlockAt);
   // DreamDashCheck 里的 CollideCheck<Solid, DreamBlock>：排除语义，只算尖刺/车这类外部实体

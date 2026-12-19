@@ -6,12 +6,13 @@
         // 校验期间隐藏整页，已登录用户不会看到注册表单闪烁
         document.documentElement.style.visibility = 'hidden';
         api('/users/currentUser', 'GET', null, 3000).then(res => {
+            if (localStorage.getItem('token') !== token) { location.reload(); return; }
             if (res && res.success) {
                 location.href = 'index.html';
                 return;
             }
             document.documentElement.style.visibility = '';
-            if (!(res && res.msg === '网络错误')) {
+            if (BASE_URL && !res?.networkError) {
                 localStorage.removeItem('token');
                 localStorage.removeItem('nickname');
             }
@@ -161,6 +162,7 @@
                         playSfx('ui_main_assistmode_whistle_page3.wav');
                         // 注册成功后后端自动发 token（LoginServiceImpl.register），前端存了直接进 api-key-setup
                         if (res.data && res.data.token) {
+                            bindAccount(res.data.account || acc, res.data.nickname || nick);
                             localStorage.setItem('token', res.data.token);
                             if (res.data.nickname) localStorage.setItem('nickname', res.data.nickname);
                         }

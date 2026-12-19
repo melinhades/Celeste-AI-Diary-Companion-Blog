@@ -272,9 +272,10 @@ function stopPeSnow() {
 }
 
 (async function () {
-    // dev: 自动注入假 token 绕过登录（保留一行原逻辑作注释）
-    try { if (!localStorage.getItem('token')) localStorage.setItem('token', 'dev-bypass'); } catch (e) {}
-    // if (!localStorage.getItem('token')) { alert('请先登录'); location.href = 'login.html'; return; }
+    if (!localStorage.getItem('token') || localStorage.getItem('token') === 'dev-bypass') {
+        location.replace('login.html');
+        return;
+    }
     const cards = document.getElementById('cards');
     const detail = document.getElementById('detail');
     let data = [], cur = null;

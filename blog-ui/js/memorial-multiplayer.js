@@ -23,7 +23,8 @@
   const EMOTE_TTL = 1.6;
   const EMOTE_FRAME_MS = 110;
   const EMOTE_COOLDOWN = 500;
-  const RAW_BASE = (typeof BASE_URL !== 'undefined' ? BASE_URL : location.origin).replace(/\/+$/, '');
+  if (typeof BASE_URL === 'undefined' || !BASE_URL) return;
+  const RAW_BASE = BASE_URL;
   const WS_BASE = RAW_BASE.replace(/^http/, 'ws');
 
   let local = null;            // 本地角色 m

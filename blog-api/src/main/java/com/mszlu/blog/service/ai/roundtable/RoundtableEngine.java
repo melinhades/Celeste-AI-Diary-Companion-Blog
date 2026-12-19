@@ -656,6 +656,7 @@ public class RoundtableEngine {
             for (ContextChunk c : refs) labels.append("[").append(c.sourceLabel()).append("]");
             trace(session, "retrieve", "query=" + session.getTopic(),
                     refs.size() + "条 " + labels, System.currentTimeMillis() - t0);
+            session.setPublicContextSafe(refs.stream().allMatch(c -> "lore".equals(c.getSource())));
             return refs;
         } catch (Exception e) {
             log.warn("圆桌知识库检索失败，跳过背景资料 sessionId={}: {}", session.getId(), e.getMessage());

@@ -73,6 +73,8 @@ public class SchemaInitializer implements ApplicationRunner {
 
     /** {表名, 列名, 列定义}；列定义与开发库保持一致，存量行按默认值回填 */
     private static final String[][] EXPECTED_COLUMNS = {
+            {"diary_chat_log", "feedback_at", "DATETIME NULL"},
+            {"ms_memory", "source_diary_id", "VARCHAR(64) NULL"},
             {"ms_article", "anonymous", "TINYINT NOT NULL DEFAULT 0"},
             {"ms_comment", "anonymous", "TINYINT NOT NULL DEFAULT 0"},
             {"ms_article", "visibility", "TINYINT NOT NULL DEFAULT 1"},
@@ -95,6 +97,8 @@ public class SchemaInitializer implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.ClassPathResource("sql/diary-writes.sql")).execute(dataSource);
         try (Connection conn = dataSource.getConnection()) {
             try (Statement st = conn.createStatement()) {
                 st.execute(CREATE_UPLOAD_IMAGE);

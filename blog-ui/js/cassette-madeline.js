@@ -14,18 +14,13 @@
 //   Water 实体 x=448,y=152,w=80,h=24；玩家 Position 为脚底中心，
 //        SwimCheck = 上方 8px 有水，SwimUnderwaterCheck = 上方 9px；
 //        SwimJumpCheck = 上方 14px 无水。swim 三组动画 0-5 / 6-11 / 12-17，delay 0.08。
-//   音效只跨水体边界触发：water_in/water_out，冲刺变体 water_dash_in/out，
-//        浅水移动循环 water_move_shallow（Speed.X != 0 且近水面/浅水）。
-//
-// 本文件只做接线：不改 celeste-character.js 的常量与物理；swim 常数按 IL 在接线层实现。
-// 水的音效走 js/lib/sfx.js，缺文件静默。
+//   水声由 cassette.js 的 CxWaterAudio 处理，泳姿与碰撞在本页接线。
+
 (function () {
     'use strict';
 
-    var roomCvs = document.getElementById('cxRoom');
-    var waterCvs = document.getElementById('cxWater');
     var charCvs = document.getElementById('cxMadeline');
-    if (!roomCvs || !waterCvs || !charCvs) return;
+    if (!charCvs) return;
 
     // ===== 虚拟场景（单位 = 原作 1px；本地 x = 原作 x - 320）=====
     var VIEW_W = 320;          // 原作视口宽
@@ -34,7 +29,6 @@
     var ROOM_H = 184;
     var GROUND = 176;          // 屏幕映射锚点（原作池底/最低地面 y）
     var WATER = { x: 128, y: 152, w: 80, h: 24 };   // 房间 x448-320 → 128；hasBottom=false
-    var WATER_MID_Y = WATER.y + WATER.h / 2;        // 164
     var BUF_W = 320, BUF_H = 180;                   // 原作内部分辨率，所有场景层在此离屏绘制
     var SPAWN = 92;            // 老奶奶 (432) 左侧，紧贴但不与 NPC 重叠
 
@@ -98,34 +92,39 @@
         }
         return GROUND;
     }
-    // 池壁/台阶：前方地面比脚底高出 4px 以上视为墙（把地形真正变成碰撞）
+    // 脚底两侧都离岸后才能下落。水中和陆地共用瓦片边界，避免贴岸时穿墙或瞬移。
+    function footGround(x) {
+        return Math.min(groundAt(x - BODY_HALF), groundAt(x + BODY_HALF - 0.001));
+    }
+    function wallEdge(edgeX, feetY, dir) {
+        var probe = edgeX - dir * 0.001;
+        if (groundAt(probe) >= feetY - 4) return null;
+        return Math.floor(probe / 8) * 8 + (dir < 0 ? 8 : 0);
+    }
     function terrainWall(x, feetY, dir) {
-        var probe = x + dir * (BODY_HALF + 0.5);
-        var g = groundAt(probe);
-        if (g < feetY - 4) return x + dir * BODY_HALF;
-        return null;
+        return wallEdge(x + dir * (BODY_HALF + 0.5), feetY, dir);
     }
 
     var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
 
     // ===== 画布 =====
-    // room/water 两块上屏画布已退役：场景统一在 drawCharacter 里合成并过 ColorGrade 后
-    // 从角色层上屏。这两块不再分配全屏位图（dpr=2 时各 ~20MB），也不再每帧清屏。
-    var charCtx = null;
-    var dpr = 1;
-    function fitCanvas(cvs) {
-        dpr = Math.min(2, window.devicePixelRatio || 1);
-        cvs.width = Math.max(1, Math.round(window.innerWidth * dpr));
-        cvs.height = Math.max(1, Math.round(window.innerHeight * dpr));
-        var ctx = cvs.getContext('2d');
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        return ctx;
-    }
+    // 保持原生像素画布，让合成器放大，避免每帧清空和上传全屏高分屏位图。
+    charCvs.width = BUF_W;
+    charCvs.height = BUF_H;
+    var charCtx = charCvs.getContext('2d', { alpha: false });
     function fitAll() {
-        charCtx = fitCanvas(charCvs);
-        bakeRoomStatic();          // 相机只随窗口尺寸变化：resize 后重烘焙静态层
+        var u = unit();
+        VIEW_CX = viewWidth() < 210 ? 148 : NPC.x;
+        if (ch) {
+            var left = visibleLeft() + BODY_HALF;
+            var right = visibleLeft() + viewWidth() - BODY_HALF;
+            ch.x = Math.max(left, Math.min(right, ch.x));
+            ch.y = Math.min(ch.y, footGround(ch.x));
+        }
+        charCvs.style.width = BUF_W * u + 'px';
+        charCvs.style.height = BUF_H * u + 'px';
+        bakeRoomStatic();
     }
-    fitAll();
     window.addEventListener('resize', fitAll, { passive: true });
 
     // ===== 320×180 离屏缓冲：房间/水都在整数像素网格上画，再最近邻放大 =====
@@ -141,13 +140,13 @@
     offScene.width = BUF_W; offScene.height = BUF_H;
     offRoomA.width = BUF_W; offRoomA.height = BUF_H;
     offRoomB.width = BUF_W; offRoomB.height = BUF_H;
-    var roomG = offRoom.getContext('2d');
-    var waterG = offWater.getContext('2d');
-    var charG = offChar.getContext('2d');
+    var roomG = offRoom.getContext('2d', { willReadFrequently: true });
+    var waterG = offWater.getContext('2d', { willReadFrequently: true });
+    var charG = offChar.getContext('2d', { willReadFrequently: true });
     // willReadFrequently：ColorGrade 每帧 getImageData/putImageData，软件位图免 GPU 往返
     var sceneG = offScene.getContext('2d', { willReadFrequently: true });
-    var roomAG = offRoomA.getContext('2d');
-    var roomBG = offRoomB.getContext('2d');
+    var roomAG = offRoomA.getContext('2d', { willReadFrequently: true });
+    var roomBG = offRoomB.getContext('2d', { willReadFrequently: true });
     roomG.imageSmoothingEnabled = false;
     waterG.imageSmoothingEnabled = false;
     charG.imageSmoothingEnabled = false;
@@ -168,32 +167,15 @@
     }
     function walkBy(dx) { if (ch) walkTo(ch.x + dx); }
 
-    // 缓冲区 (0,0) 对应世界 (camLeft, GROUND-BUF_H)；右/底分别贴视口右/下边缘
-    // zoom != 1 时整幅位图以「地面线 + 取景中心」为不动点放大：地面仍贴屏幕底，
-    // 站地面上的人被等比拉开、整体上移，正好离开对话框；不重烘焙静态层、不动物理。
-    function blitOffscreen(ctx, off) {
-        var u = unit(), W = window.innerWidth, H = window.innerHeight;
-        ctx.imageSmoothingEnabled = false;
-        if (zoom === 1) {
-            ctx.drawImage(off, 0, 0, BUF_W, BUF_H,
-                W / 2 - (BUF_W / 2) * u, H - BUF_H * u, BUF_W * u, BUF_H * u);
-            return;
-        }
-        var su = u * zoom;
-        var ax = VIEW_CX - camLeft();   // 取景中心在缓冲区内的 x
-        ctx.drawImage(off, 0, 0, BUF_W, BUF_H,
-            W / 2 - ax * su, H - BUF_H * su, BUF_W * su, BUF_H * su);
-    }
-
-    // ===== 视口映射：水始终水平居中；地面贴视口底部 =====
+    // 缓冲区始终取完整 320 列，碰撞边界只取屏幕可见的部分。
     function unit() {
-        // 与 .cx-bg 的 --cx-tile: max(100vw, 177.7778vh) 同口径
-        return Math.max(window.innerWidth, window.innerHeight * 16 / 9) / VIEW_W;
+        return Math.min(window.innerWidth / 144,
+            Math.max(window.innerWidth / VIEW_W, window.innerHeight / BUF_H));
     }
     function viewWidth() { return window.innerWidth / unit(); }
-    function camLeft() { return VIEW_CX - viewWidth() / 2; }
-    // 含镜头缩放的取景映射：与 blitOffscreen 的 drawImage 参数同源，
-    // zoom=1 时退化成「地面贴底、取景中心居中」。
+    function camLeft() { return VIEW_CX - BUF_W / 2; }
+    function visibleLeft() { return VIEW_CX - viewWidth() / 2; }
+
     function screenX(wx) { return window.innerWidth / 2 + (wx - VIEW_CX) * unit() * zoom; }
     function screenY(wy) { return window.innerHeight - (GROUND - wy) * unit() * zoom; }
     function toScreen(p) { return { x: screenX(p.x), y: screenY(p.y) }; }
@@ -215,19 +197,6 @@
             CH.y + 2 > WATER.y && CH.y - BODY_H < WATER.y + WATER.h;
     }
 
-    // Water._IsShallowAtRectangle：水面下 8px 的水平线段是否穿过水
-    function shallowAtRect(wx) {
-        var y = WATER.y + 8;
-        return y >= WATER.y && y <= WATER.y + WATER.h &&
-            (wx + BODY_HALF > WATER.x && wx - BODY_HALF < WATER.x + WATER.w);
-    }
-    // deep = center.Y < water.Center.Y ? (_IsShallowAtRectangle ? 0 : 1) : 1
-    function deepAt() {
-        var cy = CH.y - BODY_H / 2;
-        if (cy < WATER_MID_Y) return shallowAtRect(CH.x) ? 0 : 1;
-        return 1;
-    }
-
     // ===== 水：视觉（Celeste.Water.Render；320×180 离屏、整数像素）=====
     // 原作依据（Celeste.dll → Celeste.Water）：
     //   FillColor = LightSkyBlue*0.3，SurfaceColor = LightSkyBlue*0.8，
@@ -238,7 +207,6 @@
     //   涟漪的 ClampedMap 只缩放涟漪贡献，不缩放 sin。水线是 SurfaceColor 的 1px 亮边。
     var W_BASE = WATER.y + 8;
     var W_RAYS = Math.floor(WATER.w * 0.2);          // 16
-    var C_FILL = 'rgba(40,61,75,0.298)';             // (135,206,250)*0.3，alpha 76/255
     var C_SURF = 'rgba(108,164,200,0.8)';            // (135,206,250)*0.8
     var RAY_R = 81, RAY_G = 123, RAY_B = 150;        // (135,206,250)*0.6
 
@@ -280,7 +248,7 @@
         for (var i = 0; i < ripples.length; i++) {
             var rp = ripples[i];
             var d = Math.abs(rp.p - pos);
-            var c = d < 12 ? cmap5(d, 0, 16, 1, -0.75) : cmap5(d, 16, 32, -0.75, 0);
+            var c = d < 16 ? cmap5(d, 0, 16, 1, -0.75) : cmap5(d, 16, 32, -0.75, 0);
             var e = 1 - rp.percent;
             h += c * rp.height * (e * e * e);        // Ease.CubeIn
         }
@@ -314,58 +282,52 @@
 
     // Water.Surface.DoRipple：左右两条 ±80px/s；Height=2*mult*ClampedMap(w,0,200,0.5)；
     // Duration=3*ClampedMap(w,0,200,0.25)
-    function doRipple(wx) {
-        var pos = wx - WATER.x;
-        var mult = cmap4(WATER.w, 0, 200, 0.5);
+    function doRipple(wx, force) {
+        if (reduceMotion && reduceMotion.matches) return;
+        var pos = Math.max(0, Math.min(WATER.w, wx - WATER.x));
+        var mult = force * cmap4(WATER.w, 0, 200, 0.5);
         var dur = 3 * cmap4(WATER.w, 0, 200, 0.25);
         ripples.push({ p: pos, speed: -80, height: 2 * mult, percent: 0, dur: dur });
         ripples.push({ p: pos, speed: 80, height: 2 * mult, percent: 0, dur: dur });
     }
 
-    function drawWater(dt) {
+    var heights = new Float32Array(WATER.w / 4 + 1);
+    var tops = new Int16Array(WATER.w);
+    function drawWater() {
         var g = waterG;
         g.clearRect(0, 0, BUF_W, BUF_H);
-        g.imageSmoothingEnabled = false;
-
         var x0 = Math.round(WATER.x - camLeft());        // 缓冲区内的水左缘
         var yb = Math.round(W_BASE - (GROUND - BUF_H));  // Surface 基线下缘（y+8）
         var cols = WATER.w / 4;                          // Resolution = 4
-        var hts = [];
-        for (var c = 0; c <= cols; c++) hts.push(surfaceHeight(c * 4));
-
-        // 0) 水后折射（Celeste.Water.RenderDisplacement + Surface 的水面材质）
-        //    原作：水体网格被写进 displacement buffer（RenderDisplacement 用实色 (0.5,0.5,0.25)），
-        //    Water.Render 在 GameplayRenderer.End() 之后才画 Surface quad，由水面材质采样屏幕，
-        //    于是「水后面的画面」被扰动。canvas 2D 没有着色器：按扫描行把水后场景（offRoom）
-        //    整像素横向偏移后铺回水体；偏移随深度增大、相位随时间/深度漂移，全部取整。
-        //    （着色器内部的偏移曲线拿不到，本条幅度是推断；位移区域 = 水体矩形有 IL 依据。）
-        var bodyH = WATER.h - 8;
-        for (var dyy = 0; dyy < bodyH; dyy++) {
-            var sy = yb + dyy;
-            if (sy < 0 || sy >= BUF_H) continue;
-            var amp = 1 + Math.min(1, dyy / bodyH);          // 1..2px
-            var dx = Math.round(Math.sin(waterT * 2.2 + dyy * 0.5) * amp);
-            if (!dx) continue;
-            var sx = Math.round(x0 - dx);
-            if (sx < 0) sx = 0;
-            if (sx + WATER.w > BUF_W) sx = BUF_W - WATER.w;
-            g.drawImage(offRoom, sx, sy, WATER.w, 1, x0, sy, WATER.w, 1);
-        }
-
-        // 1) 水体矩形：Draw.Rect(x+fill.X, y+fill.Y, w, h-8)，FillColor
-        g.fillStyle = C_FILL;
-        g.fillRect(x0, yb, WATER.w, WATER.h - 8);
-
-        // 2) Surface fill mesh：每 4px 一个顶点，顶点间线性插值，逐像素列填充
-        var tops = [];
+        // 波面、折射、反光和亮边共用同一条轮廓。先合成人物再采样，岸上部分不变形。
+        var bottom = yb + WATER.h - 8;
+        for (var c = 0; c <= cols; c++) heights[c] = surfaceHeight(c * 4);
+        g.save();
+        g.beginPath();
         for (var px = 0; px < WATER.w; px++) {
-            var ci = Math.min(cols - 1, Math.floor(px / 4));
-            var tt = (px - ci * 4) / 4;
-            var hh = hts[ci] + (hts[ci + 1] - hts[ci]) * tt;
-            var top = Math.round(yb - hh);
-            tops.push(top);
-            if (top < yb) g.fillRect(x0 + px, top, 1, yb - top);
+            var ci = px >> 2;
+            var hh = heights[ci] + (heights[ci + 1] - heights[ci]) * (px & 3) / 4;
+            tops[px] = Math.round(yb - hh);
+            g.rect(x0 + px, tops[px], 1, bottom - tops[px]);
         }
+        g.clip();
+        for (var sy = yb - 11; sy < bottom; sy++) {
+            var depth = sy - yb;
+            var dx = Math.round(Math.sin(waterT * 2.2 + depth * 0.5) * (1 + depth / WATER.h));
+            if (dx) g.drawImage(offScene, x0 - dx, sy, WATER.w, 1, x0, sy, WATER.w, 1);
+        }
+        var tint = g.createLinearGradient(0, yb - 7, 0, bottom);
+        tint.addColorStop(0, 'rgba(91,194,225,.26)');
+        tint.addColorStop(1, 'rgba(15,45,85,.62)');
+        g.fillStyle = tint;
+        g.fillRect(x0, yb - 11, WATER.w, WATER.h + 3);
+        // 岸边的短倒影沿波面错位，越深越淡。
+        for (var row = 0; row < 7; row++) {
+            g.globalAlpha = (7 - row) * 0.035;
+            var shift = Math.round(2 * Math.sin(waterT * 2 + row));
+            g.drawImage(offScene, x0 + shift, yb - 8 - row, WATER.w, 1, x0, yb - 6 + row, WATER.w, 1);
+        }
+        g.globalAlpha = 1;
 
         // 3) 水内光线：Ray quad（顶点色 RayTopColor → Transparent）。
         //    原作顶点插值 = RGB 与 A 同乘 (1-s)（premultiplied 线性衰减）；canvas 渐变按
@@ -382,7 +344,7 @@
             var num10 = Math.min(WATER.w, r.p + r.width / 2);
             var num11 = Math.min(WATER.h, 0.7 * r.len);
             var num12 = 0.3 * r.len;
-            var topL = Math.round(yb - surfaceHeight(num9));
+            var topL = tops[Math.min(WATER.w - 1, Math.floor(num9))];
             var botY = Math.round(yb + num11);
             if (botY - topL < 1) continue;
             var grd = g.createLinearGradient(0, topL, 0, botY);
@@ -400,6 +362,7 @@
             g.fill();
         }
 
+        g.restore();
         // 4) 水线亮边：SurfaceColor 的 1px 条；相邻列高度差用竖向连接补齐（网格是连续的）
         g.fillStyle = C_SURF;
         var prevTop = tops[0];
@@ -429,7 +392,7 @@
     var haAcc = 0;                        // 距离上一声「哈」的间隔累计
     var haNext = 0.32;                    // 下一声的间隔（0.30~0.40 随机）
     // LightBeam：timer 初值 Calc.NextFloat(1000)，alpha 从 0 以 4/s 逼近目标
-    var beamT = Math.random() * 1000, beamAlpha = 0;
+    var beamT = Math.random() * 1000, beamAlpha = 1;
     var BIRD = { x: 152 - ROOM_X, y: 80 };   // bird @(152,80)，FlyAway；在本镜头取景外
 
     // 原作 lvl_b-00 的 68 个 bgdecals（房间坐标：[x, y, scaleX, 贴图]）
@@ -513,7 +476,7 @@
             if (beamImg) {
                 beamTint = document.createElement('canvas');
                 beamTint.width = beamImg.width; beamTint.height = 1;
-                var btg = beamTint.getContext('2d');
+                var btg = beamTint.getContext('2d', { willReadFrequently: true });
                 btg.fillStyle = 'rgb(204,255,255)';
                 btg.fillRect(0, 0, beamTint.width, 1);
                 btg.globalCompositeOperation = 'destination-in';
@@ -569,6 +532,19 @@
             aG.restore();
         }
 
+        // 静态漫反射烘入远景，岩壁遮住光晕。
+        function glow(x, y, radius, color) {
+            var light = aG.createRadialGradient(x, y, 0, x, y, radius);
+            light.addColorStop(0, color);
+            light.addColorStop(1, 'rgba(0,0,0,0)');
+            aG.fillStyle = light;
+            aG.fillRect(x - radius, y - radius, 2 * radius, 2 * radius);
+        }
+        aG.save();
+        aG.globalCompositeOperation = 'lighter';
+        glow(bx(BEAM.ax), by(102), 74, 'rgba(255,208,166,.18)');
+        glow(bx(WATER.x + WATER.w / 2), by(WATER.y), 65, 'rgba(69,193,245,.24)');
+        aG.restore();
         var bG = roomBG;
         bG.clearRect(0, 0, BUF_W, BUF_H);
         bG.imageSmoothingEnabled = false;
@@ -590,12 +566,12 @@
             g.fillStyle = k % 3 === 0 ? 'rgba(137,219,240,0.24)' : 'rgba(137,219,240,0.12)';
             g.fillRect(lx, top, (k % 4 === 0) ? 2 : 1, h);
         }
-        // 缓慢下移的亮条
-        var span = 26;
-        var off = (roomT * 70) % span;
-        g.fillStyle = 'rgba(200,240,252,0.10)';
-        for (var y = top + Math.round(off); y < bottomY; y += span) {
-            g.fillRect(x0 + 6, y, w - 12, 2);
+        // 多股独立落水，隐藏等距横纹。
+        for (var i = 0; i < 26; i++) {
+            var x = x0 + (i * 17 + 3) % w;
+            var y = top + Math.floor((roomT * (65 + i % 5 * 12) + i * 47) % h);
+            g.fillStyle = i % 3 ? 'rgba(174,233,255,.19)' : 'rgba(210,251,255,.32)';
+            g.fillRect(x, y, 1, Math.min(5 + i % 13, bottomY - y));
         }
         g.restore();
     }
@@ -649,18 +625,16 @@
         beamT += dt;
         var target = 1;
         if (ready && ch) {
-            var pcx = CH.x, pcy = CH.y - BODY_H / 2;
-            var lx = Math.max(BEAM.ax, Math.min(BEAM.ax + 10000, pcx));
-            var along = Math.sqrt((lx - BEAM.ax) * (lx - BEAM.ax) +
-                (pcy - BEAM.ay) * (pcy - BEAM.ay));
-            target = Math.min(Math.max(along - 8, 0) / BEAM.h, 1);
-            var perp = Math.sqrt((lx - pcx) * (lx - pcx) + (BEAM.ay - pcy) * (BEAM.ay - pcy));
-            if (perp > BEAM.w / 2) target = 1;
+            var along = CH.y - BODY_H / 2 - BEAM.ay;
+            var perp = Math.abs(CH.x - BEAM.ax);
+            if (along >= 0 && along <= BEAM.h && perp < BEAM.w / 2) {
+                target = Math.max(0.35, (along - 8) / BEAM.h);
+            }
         }
         beamAlpha = approach(beamAlpha, target, dt * 4);
     }
 
-    function drawRoom(dt) {
+    function drawRoom(dt, elapsed) {
         roomT += dt;
         updateBeamAlpha(dt);
         birdT += dt;
@@ -692,7 +666,7 @@
         }
 
         // 6) granny_06_intro：idle 0-11 / laugh 0-3，32×32，脚底中心
-        npcMoodT += dt;
+        npcMoodT += npcMood === 'laugh' ? elapsed : dt;
         var gFrames = grannyImgs, gDelay = 0.15;
         if (npcMood === 'laugh' && laughImgs.length) {
             gFrames = laughImgs;
@@ -747,20 +721,6 @@
         // 场景统一在 drawCharacter 里合成后上屏（整屏 ColorGrade）。
     }
 
-    // ===== 音效：只做映射，缺文件静默 =====
-    function sfxPlay(name, volume) {
-        if (!window.Sfx) return;
-        window.Sfx.play(name, { volume: volume });
-    }
-    function sfxLoop(name, volume) {
-        if (!window.Sfx) return;
-        window.Sfx.loop(name, { volume: volume });
-    }
-    function sfxStop(name) {
-        if (!window.Sfx) return;
-        window.Sfx.stopLoop(name);
-    }
-
     // ===== 输入（避开页面既有 Space / M / ↑↓）=====
     var KEYS = { left: 0, right: 0, up: 0, down: 0, jump: 0, jumpEdge: 0, dash: 0, dashEdge: 0, grab: 0 };
     var KEYMAP = {
@@ -776,7 +736,10 @@
     function resetKeys() { for (var k in KEYS) KEYS[k] = 0; }
 
     document.addEventListener('keydown', function (e) {
-        if (typing()) return;
+        if (typing()) {
+            // 指针拖过推子后仍可直接用字母键移动，方向键留给原生推子。
+            if (document.activeElement.type !== 'range' || e.key.startsWith('Arrow')) return;
+        }
         var slot = KEYMAP[(e.key || '').toLowerCase()];
         if (!slot) return;
         e.preventDefault();
@@ -812,8 +775,7 @@
     var ready = false;
     var mode = 'land';          // land | swim
     var prevState = 0;
-    var sway = { inWater: false, lastSfx: 0 };
-    var loop = { on: false, offAt: 0 };
+    var sway = { inWater: false, under: false, wake: 0 };
 
     function approach(v, target, step) {
         return v < target ? Math.min(v + step, target) : Math.max(v - step, target);
@@ -851,9 +813,12 @@
                     var arr = c.sprite.textures.swim;
                     if (arr) imgs.forEach(function (img, k) { if (img) arr[12 + k] = img; });
 
-                    c.setGround(function (x) { return groundAt(x); });
+                    c.setGround(footGround);
+                    c.setSolidPoint(function (x, y) {
+                        return x < visibleLeft() || x >= visibleLeft() + viewWidth() || y >= groundAt(x);
+                    });
                     c.setWallAt(function (x, feetY, dir) {
-                        var L = camLeft(), R = L + viewWidth();
+                        var L = visibleLeft(), R = L + viewWidth();
                         if (dir > 0) {
                             if (x + BODY_HALF >= R) return R;
                             var wr = terrainWall(x, feetY, 1);
@@ -866,10 +831,10 @@
                         return null;
                     });
                     c.setWallCollideFn(function (edgeX, feetY, dir) {
-                        var L = camLeft(), R = L + viewWidth();
-                        if (dir > 0 && edgeX >= R) return R;
-                        if (dir < 0 && edgeX <= L) return L;
-                        return null;
+                        var L = visibleLeft(), R = L + viewWidth();
+                        if (dir > 0 && edgeX > R) return R;
+                        if (dir < 0 && edgeX < L) return L;
+                        return wallEdge(edgeX, feetY, dir);
                     });
 
                     // 只在实例上覆盖动画分派；引擎文件与常量不动。
@@ -904,49 +869,27 @@
                   cy > WATER.y - 1 && cy < WATER.y + WATER.h + 1)) inside = false;
         }
 
+        // 头部越过水线才切换听感，保留 2px 滞回，避免漂浮时反复开关。
+        sway.under = inside && CH.y > WATER.y + (sway.under ? 9 : 11);
+        var audio = window.CxWaterAudio;
+        if (audio) audio.depth(sway.under);
+        var dash = CH.state === 2;
         if (inside !== sway.inWater) {
-            var now = performance.now();
             sway.inWater = inside;
-            // 0.32s 冷却：只拦重复音，不拦状态
-            if (now - sway.lastSfx > 320) {
-                sway.lastSfx = now;
-                var deep = deepAt();
-                if (inside) {
-                    var dashing = CH.state === 2;
-                    sfxPlay(dashing ? 'water_dash_in' : 'water_in', deep ? 1 : 0.6);
-                    doRipple(CH.x);              // Water.Surface.DoRipple(absoluteCenter)
-                } else {
-                    var dashOut = CH.state === 2;
-                    sfxPlay(dashOut ? 'water_dash_out' : 'water_out', deep ? 1 : 0.6);
-                }
-            }
-        }
-
-        // 冲刺入水：CallDashEvents 在 SwimCheck 成立时补 water_dash_gen
-        if (CH.state === 2 && prevState !== 2 && swimCheck()) {
-            sfxPlay('water_dash_gen', 0.9);
+            var impact = dash ? 1.9 : Math.min(1.6, 0.8 + Math.abs(CH.vy) / 200);
+            doRipple(CH.x, impact);
+            if (audio) audio.splash(inside, impact);
+            sway.wake = 0.16;
+        } else if (inside && dash && prevState !== 2) {
+            doRipple(CH.x, 1.3);
+            if (audio) audio.splash(true, 0.85);
         }
         prevState = CH.state;
-
-        // 浅水移动循环：Speed.X != 0 且（游泳近水面 或 步行触水）
-        var shallow = Math.abs(CH.vx) > 2 && (
-            (mode === 'swim' && !underwaterCheck()) ||
-            (mode === 'land' && boxInWater(CH.x, CH.y))
-        );
-        var now2 = performance.now();
-        if (shallow) {
-            loop.offAt = 0;
-            if (!loop.on) {
-                loop.on = true;
-                sfxLoop('water_move_shallow', 0.4);
-            }
-        } else if (loop.on) {
-            if (!loop.offAt) loop.offAt = now2;
-            if (now2 - loop.offAt > 140) {
-                loop.on = false;
-                loop.offAt = 0;
-                sfxStop('water_move_shallow');
-            }
+        sway.wake -= dt;
+        if (inside && !sway.under && Math.abs(CH.vx) > 2 && sway.wake <= 0) {
+            doRipple(CH.x - Math.sign(CH.vx) * 3, 0.48);
+            if (audio) audio.splash(false, 0.22);
+            sway.wake = 0.2;
         }
     }
 
@@ -957,6 +900,7 @@
         // 进入 Swim（原作 Player.Update：State==0 && SwimCheck() → State=3，无 vy 条件、无冷却）
         if (mode === 'land' && ch.state === 0 && swimCheck()) {
             mode = 'swim';
+            ch.clearBufferedInput(); ch.clearRemainder();
             ch._swimAimY = 0;
             if (ch.vy > 0) ch.vy *= 0.5;        // SwimBegin
             ch.refillStamina();                  // SwimBegin: Stamina = 110
@@ -1009,25 +953,25 @@
                 ch.x += ch.vx * dt;
                 ch.y += ch.vy * dt;
 
-                var L = camLeft(), R = L + viewWidth();
+                var L = visibleLeft(), R = L + viewWidth();
                 ch.x = Math.max(L + BODY_HALF, Math.min(R - BODY_HALF, ch.x));
                 // 池壁：游泳时同样受地形约束，避免穿过石壁
                 var wl2 = terrainWall(ch.x, ch.y, -1);
                 var wr2 = terrainWall(ch.x, ch.y, 1);
-                if (wl2 !== null && ch.x < wl2) { ch.x = wl2; if (ch.vx < 0) ch.vx = 0; }
-                if (wr2 !== null && ch.x > wr2) { ch.x = wr2; if (ch.vx > 0) ch.vx = 0; }
-                var gy = groundAt(ch.x);
+                if (wl2 !== null && ch.x < wl2 + BODY_HALF) { ch.x = wl2 + BODY_HALF; if (ch.vx < 0) ch.vx = 0; }
+                if (wr2 !== null && ch.x > wr2 - BODY_HALF) { ch.x = wr2 - BODY_HALF; if (ch.vx > 0) ch.vx = 0; }
+                var gy = footGround(ch.x);
                 if (ch.y >= gy) {
                     ch.y = gy;
                     if (ch.vy > 0) ch.vy = 0;
                 }
-                // 原作 Player.Update 水面吸附：State==3 且 Speed.Y∈[-60,0) 且在水面上方时，
+                // 上浮在水面吸附，包括持续按 W 的高速上浮；跳跃单独处理。
                 // 逐像素下压直到 SwimCheck 成立（防止浮出水面导致 Swim/Normal 反复切换）
-                if (ch.vy < 0 && ch.vy >= -60 && overWater()) {
+                if (ch.vy < 0 && overWater()) {
                     var guard = 0;
                     while (!swimCheck() && guard++ < 32) {
                         ch.vy = 0;
-                        if (ch.y + 1 > groundAt(ch.x)) break;
+                        if (ch.y + 1 > footGround(ch.x)) break;
                         ch.y += 1;
                     }
                 }
@@ -1073,8 +1017,8 @@
             // additive 在 XNA 里是 SourceAlpha + One：顶点色 RGB 与 A 都乘 0.55，
             // 实际贡献 = 纹理 * 0.55 * 0.55 = 0.3025，canvas 'lighter' 只乘一次。
             g.globalAlpha = 0.55 * 0.55;
-            for (var fy = oy - fh; fy < BUF_H; fy += fh) {
-                for (var fx = ox - fw; fx < BUF_W; fx += fw) {
+            for (var fy = oy; fy < BUF_H; fy += fh) {
+                for (var fx = ox; fx < BUF_W; fx += fw) {
                     g.drawImage(fogImg, Math.round(fx), Math.round(fy), fw, fh);
                 }
             }
@@ -1102,7 +1046,7 @@
         if (!lutImg) return;
         var c = document.createElement('canvas');
         c.width = 256; c.height = 16;
-        var g = c.getContext('2d');
+        var g = c.getContext('2d', { willReadFrequently: true });
         g.drawImage(lutImg, 0, 0);
         try {
             lutData = g.getImageData(0, 0, 256, 16).data;
@@ -1197,15 +1141,24 @@
     // 32³ LUT 三线性采样，每通道 5 bit 格索引 + 3 bit 小数——LUT 每格恰好对应 8 个色阶，
     // 所以 q = c>>3、t = c&7、权重 t/8 正好落在格子边界上（修复后不再越界）。
     // 三条分量表 + 纯位运算索引 + 零分配：实测 3.10ms → 0.76ms（320×180 全屏）。
+    // 直接映射缓存，保留原来的三线性插值精度。冲突时重算，固定占用 512 KiB。
+    var gradeKeys = new Uint32Array(65536);
+    var gradeValues = new Uint32Array(65536);
     function applyColorGrade(g) {
         if (!lutR) return;
         var img = g.getImageData(0, 0, BUF_W, BUF_H);
         var d = img.data;
         if (GRADE_LEGACY) { gradeLegacy(d); g.putImageData(img, 0, 0); return; }
 
+        var pixels = new Uint32Array(d.buffer);
         var len = d.length;
         for (var i = 0; i < len; i += 4) {
-            if (d[i + 3] === 0) continue;
+            var key = pixels[i >> 2];
+            var slot = Math.imul(key, 0x9e3779b1) >>> 16;
+            if (gradeKeys[slot] === key) {
+                pixels[i >> 2] = gradeValues[slot];
+                continue;
+            }
             var c0 = d[i], c1 = d[i + 1], c2 = d[i + 2];
 
             var rq = c0 >> 3, rf = c0 & 7;
@@ -1261,20 +1214,22 @@
             u1 = t2 + (((t3 - t2) * gf) >> 3);
             v = u0 + (((u1 - u0) * bf) >> 3);
             d[i + 2] = v;
+            gradeKeys[slot] = key;
+            gradeValues[slot] = pixels[i >> 2];
         }
         g.putImageData(img, 0, 0);
     }
 
     function drawCharacter() {
         if (!charCtx) return;
-        charCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
         if (!ready || !ch) return;
         charG.clearRect(0, 0, BUF_W, BUF_H);
         charG.imageSmoothingEnabled = false;
         ch.draw(charG, toBuffer, 1);
-        drawForegroundStyles(charG);
 
-        // 整屏后处理：房间 → 水 → 角色/Foregrounds 合成后过 ColorGrade，再上屏
+
+        // 整屏后处理：房间 → 角色 → 水 → Foregrounds 合成后过 ColorGrade，再上屏
         sceneG.clearRect(0, 0, BUF_W, BUF_H);
         sceneG.imageSmoothingEnabled = false;
         // 先铺不透明底色：房间 bg 瓦片自身有透明洞（洞穴深处），不铺的话会透出
@@ -1283,10 +1238,12 @@
         sceneG.fillStyle = '#05080d';
         sceneG.fillRect(0, 0, BUF_W, BUF_H);
         sceneG.drawImage(offRoom, 0, 0);
-        sceneG.drawImage(offWater, 0, 0);
         sceneG.drawImage(offChar, 0, 0);
+        drawWater();
+        sceneG.drawImage(offWater, 0, 0);
+        drawForegroundStyles(sceneG);
         applyColorGrade(sceneG);
-        blitOffscreen(charCtx, offScene);
+        charCtx.drawImage(offScene, 0, 0);
     }
 
     // ===== 主循环 =====
@@ -1301,7 +1258,42 @@
         dashHeld: false, dashPressed: false,
         grabHeld: false, grabPressed: false
     };
+    var advancePlayer = CC && CC.createFixedStep(function (dt) {
+        var input = buildInput();
+        if (frozen) input = NEUTRAL_INPUT;
+        // 演出走位：对话冻结输入时仍然接管左右键，走到目标点即交还
+        if (walkTarget !== null) {
+            if (!frozen) {
+                walkTarget = null;
+            } else {
+                var dxw = walkTarget - ch.x;
+                if (Math.abs(dxw) < 2) {
+                    walkTarget = null;
+                    input = NEUTRAL_INPUT;
+                } else {
+                    input = {
+                        left: dxw < 0, right: dxw > 0, up: false, down: false,
+                        jumpHeld: false, jumpPressed: false,
+                        dashHeld: false, dashPressed: false,
+                        grabHeld: false, grabPressed: false
+                    };
+                }
+            }
+        }
+        updateCharacter(dt, input);
+    });
+
+    var nextFrame = 0;
     function tick(now) {
+        // 物理仍使用共享固定步长，闲置时只减少绘制次数。
+        if (now + 0.5 < nextFrame) {
+            raf = requestAnimationFrame(tick);
+            return;
+        }
+        var active = KEYS.left || KEYS.right || KEYS.up || KEYS.down || KEYS.jumpEdge ||
+            KEYS.dashEdge || CH.vx || CH.vy || npcMood === 'laugh' || ripples.length || zoom !== zoomTarget;
+        var interval = 1000 / (active ? 60 : 30);
+        nextFrame = (Math.abs(now - nextFrame) < interval ? nextFrame : now) + interval;
         var dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
         last = now;
 
@@ -1310,34 +1302,14 @@
             var zStep = Math.max(0.0015, Math.abs(zoomTarget - zoom) * 7) * dt;
             zoom = approach(zoom, zoomTarget, zStep);
             if (Math.abs(zoom - zoomTarget) < 0.003) zoom = zoomTarget;
+            charCvs.style.transform = 'translateX(-50%) scale(' + zoom + ')';
         }
 
-        drawRoom(reduceMotion && reduceMotion.matches ? 0 : dt);
-        drawWater(reduceMotion && reduceMotion.matches ? 0 : dt);
-
         if (ready && ch) {
-            var input = buildInput();
-            if (frozen) input = NEUTRAL_INPUT;
-            // 演出走位：对话冻结输入时仍然接管左右键，走到目标点即交还
-            if (walkTarget !== null) {
-                if (!frozen) {
-                    walkTarget = null;
-                } else {
-                    var dxw = walkTarget - ch.x;
-                    if (Math.abs(dxw) < 2) {
-                        walkTarget = null;
-                        input = NEUTRAL_INPUT;
-                    } else {
-                        input = {
-                            left: dxw < 0, right: dxw > 0, up: false, down: false,
-                            jumpHeld: false, jumpPressed: false,
-                            dashHeld: false, dashPressed: false,
-                            grabHeld: false, grabPressed: false
-                        };
-                    }
-                }
-            }
-            updateCharacter(dt, input);
+            advancePlayer(dt);
+            var motion = reduceMotion && reduceMotion.matches ? 0 : dt;
+            updateWater(motion);
+            drawRoom(motion, dt);
             drawCharacter();
         }
 
@@ -1346,6 +1318,13 @@
     }
 
     function boot() {
+        fitAll();
+        document.addEventListener('visibilitychange', function () {
+            cancelAnimationFrame(raf);
+            resetKeys();
+            last = nextFrame = 0;
+            if (!document.hidden) raf = requestAnimationFrame(tick);
+        });
         last = 0;
         raf = window.requestAnimationFrame(tick);
         loadRoom();
@@ -1414,11 +1393,11 @@
         }
         var r = npcRect();
         var w = r.r - r.l, h = r.b - r.t;
-        // 头 + 肩：横向中间 56%，纵向上半 46%
+        // 头 + 肩：横向中间 56%，纵向覆盖人物
         var l = Math.round(r.l + w * 0.22);
         var t = Math.round(r.t);
         var bw = Math.round(w * 0.56);
-        var bh = Math.round(h * 0.46);
+        var bh = Math.round(h * 0.94);
         if (l !== eggL || t !== eggT || bw !== eggW || bh !== eggH) {
             eggL = l; eggT = t; eggW = bw; eggH = bh;
             eggHot.style.left = l + 'px';
