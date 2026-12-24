@@ -276,12 +276,13 @@ function stopPeSnow() {
         location.replace('login.html');
         return;
     }
+    diarySessionToken = localStorage.getItem('token');
     const cards = document.getElementById('cards');
     const detail = document.getElementById('detail');
     let data = [], cur = null;
     function fmt(v) {
         if (!v) return '';
-        const d = new Date(typeof v === 'number' || /^\d+$/.test(String(v)) ? Number(v) : v);
+        const d = toDateObj(v);
         if (isNaN(d.getTime())) return String(v);
         return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
     }
@@ -289,6 +290,10 @@ function stopPeSnow() {
     const CN_MONTHS = ['一月','二月','三月','四月','五月','六月','七月','八月','九月','十月','十一月','十二月'];
     /** 时间戳（数字/纯数字字符串）或日期字符串 → Date，无效返回 Invalid Date */
     function toDateObj(v) {
+        // application-prod.yml 将 Date 序列化为不带时区的北京时间。
+        if (typeof v === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(v)) {
+            return new Date(v.replace(' ', 'T') + '+08:00');
+        }
         return new Date(typeof v === 'number' || /^\d+$/.test(String(v)) ? Number(v) : v);
     }
     /* ===== 日记情绪 → 像素色点颜色（每篇保存时后端 AI 已分析，落在 emotionDetail） ===== */
@@ -316,7 +321,7 @@ function stopPeSnow() {
     }
     function fmtEn(v) {
         if (!v) return '';
-        const d = new Date(typeof v === 'number' || /^\d+$/.test(String(v)) ? Number(v) : v);
+        const d = toDateObj(v);
         if (isNaN(d.getTime())) return String(v);
         return MONTHS_EN[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
     }
@@ -357,18 +362,19 @@ function stopPeSnow() {
     function buildGroups() {
         const map = new Map();
         for (const d of data) {
-            const key = fmt(d.updateDate || d.createDate);
+            const key = fmt(d.createDate || d.updateDate);
             if (!map.has(key)) map.set(key, []);
             map.get(key).push(d);
         }
-        groups = [...map.values()].map(es => ({ date: es[0].updateDate || es[0].createDate, entries: es }));
+        groups = [...map.values()].map(es => ({ date: es[0].createDate || es[0].updateDate, entries: es }));
     }
     // 点出（返回列表 / 删除后回列表）：磁带预览收尾放 outro（未播过则内部自动跳过）
-    function showList() { if (window.CassetteAudio) window.CassetteAudio.stop(); detail.classList.remove('show'); cards.style.display = ''; }
+    let shelfY = 0;
+    function showList() { if (window.CassetteAudio) window.CassetteAudio.stop(); detail.classList.remove('show'); cards.style.display = ''; window.scrollTo(0, shelfY); }
     function renderEntry() {
         cur = curGroup.entries[curIdx];
         detail.querySelector('.t').textContent = cur.title || '无题';
-        detail.querySelector('.d').textContent = fmtEn(cur.updateDate || cur.createDate);
+        detail.querySelector('.d').textContent = fmtEn(cur.createDate || cur.updateDate);
         detail.querySelector('.c').textContent = cur.content || '';
         detail.querySelector('.pos').textContent = (curIdx + 1) + ' / ' + curGroup.entries.length;
         detail.querySelector('.prev-e').disabled = curIdx === 0;
@@ -377,7 +383,9 @@ function stopPeSnow() {
     function showDetail(i) {
         curGroup = groups[i]; if (!curGroup) return;
         curIdx = 0;
+        shelfY = window.scrollY;
         cards.style.display = 'none';
+        window.scrollTo(0, 0);
         renderEntry();
         detail.classList.add('show');
         replayAnim(detail, 'anim-up');
@@ -444,23 +452,66 @@ function stopPeSnow() {
         totalDays.value = groups.length;
     }
 
+    const keyword = vRef(''), start = vRef(''), end = vRef('');
+    const tickets = vRef(false), total = vRef(0), busy = vRef(false);
+    const more = vRef(false), filtered = vRef(false);
+    let applied = {}, page = 0, generation = 0;
+
+    function search(reset = false) {
+        if (reset) keyword.value = start.value = end.value = '';
+        const query = {};
+        if (keyword.value.trim()) query.keyword = keyword.value.trim();
+        if (start.value) query.from = new Date(start.value + 'T00:00:00').getTime();
+        if (end.value) {
+            const next = new Date(end.value + 'T00:00:00');
+            next.setDate(next.getDate() + 1);
+            query.until = next.getTime();
+        }
+        if (query.from >= query.until) {
+            errMsg.value = '开始日期不能晚于结束日期';
+            return;
+        }
+        applied = query;
+        return load();
+    }
+
     Vue.createApp({
-        setup() { return { status, errMsg, totalPosts, totalDays, viewGroups }; }
+        setup() {
+            return { status, errMsg, totalPosts, totalDays, viewGroups, keyword, start, end,
+                tickets, total, busy, more, filtered, search, load };
+        }
     }).mount('#diaryVue');
 
-    async function load() {
-        status.value = 'loading';
-        const res = await DiaryApi.listDays();
-        if (res.success && res.data && Array.isArray(res.data.list)) {
-            data = res.data.list;
-            if (window.__setDoorProgress) window.__setDoorProgress(data.length);
-            if (!data.length) { status.value = 'empty'; return; }
+    async function load(append = false) {
+        const request = ++generation;
+        const nextPage = append ? page + 1 : 1;
+        busy.value = true;
+        errMsg.value = '';
+        if (!append) {
+            shelfIO.disconnect();
+            cards.querySelectorAll('.observed').forEach(el => el.classList.remove('observed'));
+            filtered.value = Object.keys(applied).length > 0;
+            document.getElementById('snapSlot').hidden = filtered.value;
+            status.value = 'loading';
+            more.value = false;
+            total.value = totalPosts.value = totalDays.value = 0;
+        }
+        const res = await DiaryApi.searchDays({ ...applied, page: nextPage, pageSize: 50 });
+        if (request !== generation || diarySessionToken !== localStorage.getItem('token')) return;
+        busy.value = false;
+        if (res.success && Array.isArray(res.data?.list)) {
+            page = nextPage;
+            const merged = append ? data.concat(res.data.list) : res.data.list;
+            data = [...new Map(merged.map(d => [d.id, d])).values()];
+            total.value = res.data.total;
+            more.value = res.data.hasMore;
+            if (!filtered.value && window.__setDoorProgress) window.__setDoorProgress(total.value);
             buildGroups();
             buildViewGroups();
-            status.value = 'ok';
+            status.value = data.length ? 'ok' : 'empty';
         } else {
-            errMsg.value = res.msg || '未知错误';
-            status.value = 'error';
+            errMsg.value = res.msg || '暂时无法读取日记，请重试';
+            if (!append) status.value = 'error';
         }
         await vNextTick();
         observeShelfRows();
@@ -481,7 +532,7 @@ function stopPeSnow() {
 
     detail.querySelector('.export-postcard').addEventListener('click', () => {
         if (!cur) return;
-        exportPostcard({ title: cur.title, date: fmt(cur.updateDate || cur.createDate), content: cur.content, summary: '' });
+        exportPostcard({ title: cur.title, date: fmt(cur.createDate || cur.updateDate), content: cur.content, summary: '' });
     });
 
     detail.querySelector('.edit').addEventListener('click', () => {
@@ -600,7 +651,7 @@ function stopPeSnow() {
                 if (!d.emotionDetail) continue;
                 let det;
                 try { det = JSON.parse(d.emotionDetail); } catch (e) { continue; }
-                const t = new Date(d.updateDate || d.createDate).getTime();
+                const t = toDateObj(d.createDate || d.updateDate).getTime();
                 if (isNaN(t)) continue;
                 pts.push({
                     t: t,
@@ -685,11 +736,25 @@ function stopPeSnow() {
         async function maybeGenerate() {
             const now = Date.now();
             const snaps = getSnaps();
-            const inRange = (days) => data.filter(d => {
-                const t = new Date(d.updateDate || d.createDate).getTime();
+            const hasType = (type, fromT) => snaps.some(s => s.type === type && s.createdAt >= fromT);
+            if (hasType('week', now - 7 * 86400000) && hasType('month', now - 30 * 86400000)) return;
+            // 固定时间窗口，任何一页失败都不生成残缺的回顾。
+            const recent = new Map();
+            for (let page = 1; ; page++) {
+                const res = await DiaryApi.searchDays({ page, pageSize: 50, from: now - 30 * 86400000, until: now + 1 });
+                if (!res.success || !Array.isArray(res.data?.list)) return;
+                const before = recent.size;
+                res.data.list.forEach(d => recent.set(d.id, d));
+                if (!res.data.hasMore) {
+                    if (recent.size !== res.data.total) return;
+                    break;
+                }
+                if (before === recent.size) return;
+            }
+            const inRange = (days) => [...recent.values()].filter(d => {
+                const t = toDateObj(d.createDate || d.updateDate).getTime();
                 return !isNaN(t) && now - t <= days * 86400000;
             });
-            const hasType = (type, fromT) => snaps.some(s => s.type === type && s.createdAt >= fromT);
             const created = [];
 
             const week = inRange(7);
@@ -701,13 +766,14 @@ function stopPeSnow() {
                 created.push(await buildSnap('month', month, 'Monthly Recap'));
             }
             if (created.length) {
+                if (diarySessionToken !== localStorage.getItem('token')) return;
                 setSnaps(created.concat(snaps));
                 renderSnapCards();
                 pcPlay('ui_main_postcard_variants_in.wav');
                 showToast(created.length > 1 ? '两张新快照明信片收进书架了' : '一张新的快照明信片收进书架了');
             }
             async function buildSnap(type, list, label) {
-                const times = list.map(d => new Date(d.updateDate || d.createDate).getTime()).sort((a, b) => a - b);
+                const times = list.map(d => toDateObj(d.createDate || d.updateDate).getTime()).sort((a, b) => a - b);
                 const joined = list.map(d => d.content || '').join('\n');
                 let reflect = '';
                 let emotionData = aggregateStoredEmotions(list);

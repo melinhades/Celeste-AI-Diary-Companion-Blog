@@ -30,6 +30,7 @@ import com.mszlu.blog.vo.Result;
 import com.mszlu.blog.vo.params.ChatTurn;
 import com.mszlu.blog.vo.params.CompanionParam;
 import com.mszlu.blog.vo.params.DiaryParam;
+import com.mszlu.blog.vo.params.DiarySearchParam;
 import com.mszlu.blog.vo.params.HeartItem;
 import com.mszlu.blog.vo.params.TypingSignal;
 import lombok.extern.slf4j.Slf4j;
@@ -307,6 +308,21 @@ public class DiaryServiceImpl implements DiaryService {
 
     @Override
     public Result list(int page, int pageSize, String type) {
+        return queryPage(page, pageSize, type, null);
+    }
+
+    @Override
+    public Result search(DiarySearchParam query) {
+        if (query.getFrom() != null && query.getUntil() != null && query.getFrom() >= query.getUntil()) {
+            return Result.fail(400, "日期范围无效");
+        }
+        if (query.getKeyword() != null && query.getKeyword().length() > 100) {
+            return Result.fail(400, "关键词过长");
+        }
+        return queryPage(query.getPage(), query.getPageSize(), "day", query);
+    }
+
+    private Result queryPage(int page, int pageSize, String type, DiarySearchParam query) {
         String userId = UserThreadLocal.get().getId();
         int p = page < 1 ? 1 : page;
         int size = pageSize < 1 ? 10 : Math.min(pageSize, MAX_PAGE_SIZE);
@@ -318,7 +334,17 @@ public class DiaryServiceImpl implements DiaryService {
         if ("day".equals(type) || "dream".equals(type)) {
             wrapper.eq(Diary::getType, type);   // 普通日记与梦境日记互不串列
         }
-        wrapper.orderByDesc(Diary::getUpdateDate);
+        if (query == null) {
+            wrapper.orderByDesc(Diary::getUpdateDate);
+        } else {
+            if (query.getFrom() != null) wrapper.ge(Diary::getCreateDate, new java.util.Date(query.getFrom()));
+            if (query.getUntil() != null) wrapper.lt(Diary::getCreateDate, new java.util.Date(query.getUntil()));
+            String word = query.getKeyword() == null ? "" : query.getKeyword().trim();
+            // 按字面量匹配，百分号与下划线也是日记内容。
+            if (!word.isEmpty()) wrapper.apply("(INSTR(title, {0}) > 0 OR INSTR(content, {1}) > 0)", word, word);
+            wrapper.orderByDesc(Diary::getCreateDate);
+        }
+        wrapper.orderByDesc(Diary::getId);
         com.baomidou.mybatisplus.extension.plugins.pagination.Page<Diary> result =
                 diaryMapper.selectPage(pageObj, wrapper);
 

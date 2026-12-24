@@ -10,6 +10,7 @@
 
 | 任务 | 代码入口与调用链 |
 |---|---|
+| 书架查找、周月快照 | `shelf.js` → `DiaryApi.searchDays` → `POST /diary/search`。仅当前账号普通日记，按创建时间和 ID 倒序。检索用本地日期，回顾单独遍历近 30 天。离线回归见 `tools/test-shelf-search.py` 和 `DiarySearchTest` |
 | 日记草稿、恢复、换号 | `diary.js` → `js/lib/diary-draft.js`。保存与困境检测共用本页输入，离线回归见 §11 |
 | 日记陪写、断流 | `diary.js` → `/diary/companion/stream` → `DiaryController` → `impl/DiaryServiceImpl`。补帧见 §6 和 [断流续读](断流续读.md) |
 | Madeline 工具调用 | `diary.js` → `/agent/madeline/stream` → `AgentController` → `service/ai/madeline/` |

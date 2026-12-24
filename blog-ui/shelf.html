@@ -6,10 +6,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
     <link rel="icon" href="icon/OIP.webp?v=20261105a" type="image/webp">
-<!-- 字体全部走 css/shelf.css?v=20261128b 里的本地 @font-face，不再引 Google Fonts（外链 render-blocking，被墙会导致整页字体回退） -->
+<!-- 字体全部走 css/shelf.css?v=20261220c 里的本地 @font-face，不再引 Google Fonts（外链 render-blocking，被墙会导致整页字体回退） -->
     <link rel="stylesheet" href="css/zh-font.css?v=20261128a">
 <link rel="stylesheet" href="css/text-fx.css?v=20261128b">
-<link rel="stylesheet" href="css/shelf.css?v=20261128b">
+<link rel="stylesheet" href="css/shelf.css?v=20261220c">
 <link rel="stylesheet" href="css/badeline-panel.css?v=20261128b">
     <script src="js/perf-boot.js?v=20261128a"></script>
 </head>
@@ -137,19 +137,39 @@
                 <div id="snapSlot"></div>
                 <!-- 日记列表：Vue 接管渲染（loading/error/ok+月份分隔+日记行；empty 留白） -->
                 <div id="diaryVue">
-                    <div v-if="status==='loading'" class="empty"><span class="em">📖</span>正在搬书……</div>
-                    <div v-else-if="status==='error'" class="empty"><span class="em">🌫️</span>书架暂时打不开（{{ errMsg }}）</div>
-                    <template v-else-if="status==='ok'">
-                        <div class="cards-head"><div class="ch-title"><span class="ch-en">Memory Index</span><span class="ch-cn">记忆目录</span></div><span class="ch-stat">共 <b>{{ totalPosts }}</b> 篇 · <b>{{ totalDays }}</b> 天</span></div>
+                    <div class="cards-head">
+                        <div class="ch-title"><span class="ch-en">Memory Index</span><span class="ch-cn">记忆目录</span></div>
+                        <div class="shelf-switch" aria-label="书架视图">
+                            <button :aria-pressed="!tickets" @click="tickets=false">目录</button>
+                            <button :aria-pressed="tickets" @click="tickets=true">票卡</button>
+                        </div>
+                    </div>
+                    <form class="shelf-search" @submit.prevent="search()">
+                        <input type="search" v-model="keyword" maxlength="100" placeholder="找标题或正文" aria-label="关键词">
+                        <input type="date" v-model="start" aria-label="开始日期">
+                        <span>至</span>
+                        <input type="date" v-model="end" aria-label="结束日期">
+                        <button type="submit">查找</button>
+                        <button type="button" @click="search(true)">重置</button>
+                    </form>
+                    <div class="shelf-note" role="status">
+                        <span v-if="status==='loading'">正在搬书……</span>
+                        <span v-else-if="status==='empty'">{{ filtered ? '没找到符合条件的日记，试试其他日期或关键词。' : '还没有日记。' }}</span>
+                        <span v-else-if="status==='ok'">{{ filtered ? '找到' : '共' }} {{ total }} 篇 · 已展示 {{ totalPosts }} 篇 / {{ totalDays }} 天</span>
+                        <span v-if="errMsg" role="alert">{{ errMsg }}</span>
+                        <button v-if="status==='error'" @click="load()">重试</button>
+                    </div>
+                    <template v-if="status==='ok'">
                         <template v-for="g in viewGroups" :key="g.key">
-                            <div v-if="g.divider" class="month-divider"><span class="md-name">{{ g.monEn }} {{ g.year }}</span><span class="md-cn">{{ g.monCn }}</span><span class="md-line"></span><span class="md-cnt">{{ g.monthCnt }} 篇</span></div>
-                            <div class="shelf-row" :data-i="g.i">
+                            <div v-if="g.divider" class="month-divider"><span class="md-name">{{ g.monEn }} {{ g.year }}</span><span class="md-cn">{{ g.monCn }}</span><span class="md-line"></span><span class="md-cnt">{{ more ? '已展示 ' : '' }}{{ g.monthCnt }} 篇</span></div>
+                            <div class="shelf-row" :data-ticket="tickets" role="button" tabindex="0" @keydown.enter.prevent="$event.currentTarget.click()" @keydown.space.prevent="$event.currentTarget.click()" :data-i="g.i">
                                 <span class="row-icowrap"><img class="row-icon" src="namespace/cassette.png" alt="" loading="lazy" decoding="async"><i v-if="g.mood" class="row-mood" :style="{background: g.mood.color}" :title="g.mood.name"></i></span>
                                 <div class="row-main"><div class="row-title">{{ g.title }}</div>
                                     <div v-if="g.snip" class="row-snip">{{ g.snip }}</div></div>
                                 <div class="row-date">{{ g.enDate }}<span v-if="g.multi" class="row-count">×{{ g.entryCount }}</span></div>
                             </div>
                         </template>
+                        <button v-if="more" class="shelf-more" :disabled="busy" @click="load(true)">{{ busy ? '正在搬书……' : '继续往前翻 · 还有 ' + (total - totalPosts) + ' 篇' }}</button>
                     </template>
                 </div>
             </div>
@@ -188,7 +208,7 @@
 <script src="js/api.js?v=20261218a"></script>
 <!-- 地基层：本地状态 / 日记接口 / 音效池，均需先于 shelf.js 加载 -->
 <script src="js/lib/store.js?v=20261106a"></script>
-<script src="js/lib/diaryApi.js?v=20261218a"></script>
+<script src="js/lib/diaryApi.js?v=20261220c"></script>
 <script src="js/lib/sfx.js?v=20261109a"></script>
 <script src="js/text-fx.js?v=20261102a"></script>
 <script src="js/badeline-voice.js?v=20261002b"></script>
@@ -207,7 +227,7 @@
 <script src="js/badeline-crawlout.js?v=20261107b"></script>
 <script src="js/badeline-panel.js?v=20261109a"></script>
 <script src="js/lib/png-anim.js?v=20261109b"></script>
-<script src="js/shelf.js?v=20261218a"></script>
+<script src="js/shelf.js?v=20261220c"></script>
 <script src="js/seed.js?v=20261109b"></script>
 </body>
 </html>

@@ -4,6 +4,7 @@ import com.mszlu.blog.vo.Result;
 import com.mszlu.blog.vo.params.ChatTurn;
 import com.mszlu.blog.vo.params.CompanionParam;
 import com.mszlu.blog.vo.params.DiaryParam;
+import com.mszlu.blog.vo.params.DiarySearchParam;
 import com.mszlu.blog.vo.params.HeartItem;
 
 import java.util.List;
@@ -18,6 +19,8 @@ public interface DiaryService {
 
     /** 获取日记列表（分页）；type 为 null=全部，day=普通日记，dream=梦境日记 */
     Result list(int page, int pageSize, String type);
+
+    Result search(DiarySearchParam query);
 
     /** 当前用户普通日记（type=day）总数，me 页票根用 */
     Result count();

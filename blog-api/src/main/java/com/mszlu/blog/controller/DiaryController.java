@@ -8,6 +8,7 @@ import com.mszlu.blog.vo.Result;
 import com.mszlu.blog.vo.params.BadelineChatParam;
 import com.mszlu.blog.vo.params.CompanionParam;
 import com.mszlu.blog.vo.params.DiaryParam;
+import com.mszlu.blog.vo.params.DiarySearchParam;
 import com.mszlu.blog.vo.params.DreamNightParam;
 import com.mszlu.blog.vo.params.OshiroChatParam;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -66,6 +67,12 @@ public class DiaryController {
             return;
         }
         diaryService.companionReplay(String.valueOf(me.getId()), sessionId, turnId, afterSeq, response);
+    }
+
+    /** 书架查找，关键词只放在请求体中。 */
+    @PostMapping("/search")
+    public Result search(@RequestBody DiarySearchParam query) {
+        return diaryService.search(query);
     }
 
     /** 获取日记列表（真分页）；type=day 普通日记 / type=dream 梦境日记，不传则全部 */

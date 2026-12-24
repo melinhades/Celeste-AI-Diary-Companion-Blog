@@ -844,3 +844,33 @@ body.dream-active .sb-scene::before { animation-play-state: paused; }
 @media (max-width:820px) {
     #heartDoor { --crack:10px; }
 }
+
+/* 桌面书架检索。票卡复用 FileSelect 纸面，缺图时保留书架纸面。 */
+#snapSlot[hidden] { display:none; }
+.shelf-search, .shelf-switch, .shelf-note { display:flex; align-items:center; color:#684923; font-size:13px; }
+.shelf-search { order:-2; gap:7px; padding:10px 0; border-block:1px solid #92704459; }
+.shelf-search input, .shelf-search button, .shelf-switch button, .shelf-more, .shelf-note button {
+    font:inherit; color:#573d22; background:#fff8e581; border:1px solid #98703b77; padding:7px 9px; border-radius:4px;
+}
+.shelf-search input { min-width:0; height:34px; }
+.shelf-search input[type=search] { flex:1; }
+.shelf-search input[type=date] { width:131px; padding:5px; }
+.shelf-switch { pointer-events:auto; }
+#cards .cards-head { height:140px; }
+#cards.cards { padding-top:132px; }
+.shelf-switch button { padding:6px 14px; }
+.shelf-switch, .shelf-note { gap:5px; }
+.shelf-note { order:-1; padding:10px 0; font-size:12px; flex-wrap:wrap; }
+.shelf-note [role=alert] { color:#972f28; }
+#diaryVue button { cursor:pointer; white-space:nowrap; }
+#diaryVue button:hover, .shelf-switch button[aria-pressed=true], .shelf-search button[type=submit] {
+    background:#70472c; color:#fff6d8;
+}
+.shelf-more { align-self:center; margin:22px auto; font-size:14px; }
+#diaryVue .shelf-row[data-ticket=true] {
+    margin:5px 0; padding:23px 56px; min-height:108px;
+    background:url('../Atlases/FileSelect/card.png') center/100% 100% no-repeat;
+    border:0; filter:drop-shadow(0 3px 2px #52371535);
+}
+#diaryVue [data-ticket=true] .row-icon { width:34px; height:34px; }
+#diaryVue [data-ticket=true] .row-icowrap { width:34px; height:34px; }

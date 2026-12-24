@@ -126,6 +126,7 @@ window.DiaryApi = (function () {
             return call('/diary/list?page=' + (page || 1) + '&pageSize=' + (pageSize || PAGE_SIZE)
                 + '&type=' + encodeURIComponent(type || 'day'), 'GET');
         },
+        searchDays: function (query) { return call('/diary/search', 'POST', query); },
         listDays: function () { return this.list('day'); },
         listDreams: function () { return this.list('dream'); },
 
