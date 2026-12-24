@@ -19,6 +19,7 @@ def run(browser):
     hold = offline = denied = lose_response = False
     receipts, entries = {}, {}
     streams, votes, styles = [], [], []
+    auto_calls = []
     started = monotonic()
 
     def passed(step):
@@ -30,6 +31,10 @@ def run(browser):
         if request.url.startswith(SITE + "/"):
             if url.path == "/blank":
                 return req.fulfill(body="<html></html>", content_type="text/html")
+            if url.path in ("/Atlases/Journal/cover.png", "/Atlases/Journal/page.png"):
+                # Keep the real aspect ratio even when the local image library is absent.
+                return req.fulfill(content_type="image/svg+xml",
+                                   body='<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1010"/>')
             file = (UI / url.path.lstrip("/")).resolve()
             if file == UI / "js/diary.js":
                 source = file.read_text(encoding="utf8").replace("async function triggerAiAnalysis(",
@@ -47,6 +52,9 @@ def run(browser):
                 "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE"
             })
         token = request.headers.get("authorization", "")
+        if url.path in ("/diary/summary", "/diary/companion", "/diary/companion/stream",
+                        "/diary/companion/stream/replay"):
+            auto_calls.append(url.path)
         if token == "B" and "private-A" in (request.post_data or ""):
             wrong_owner.append(url.path)
         if url.path == "/diary/companion/stream":
@@ -300,10 +308,61 @@ def run(browser):
         window.dispatchEvent(new Event('focus'));
     }""")
     assert page.locator("#companionPreference").input_value() == "listen_always"
+    page.locator("#companionPreference").select_option("short_today")
+    page.locator("#companionPreference").select_option("listen_once")
+    page.evaluate("() => testAnalysis('one time listening test', 'pause')")
+    assert styles[-1] == "listen"
+    assert page.locator("#companionPreference").input_value() == "short_today"
+    passed("single listen response restores the previous short preference")
+    page.locator("#pauseCompanionChat").click()
+    page.wait_for_function("() => document.querySelector('#pauseCompanion').getAttribute('aria-pressed') === 'true'")
+    count_streams = len(streams)
+    page.evaluate("() => testAnalysis('paused draft text', 'pause')")
+    assert len(streams) == count_streams
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_function("() => document.querySelector('#pauseCompanion').getAttribute('aria-pressed') === 'true'")
+    page.evaluate("() => testAnalysis('paused after reload', 'pause')")
+    assert len(streams) == count_streams
+    page.locator("#bookCover").evaluate("el => el.click()")
+    page.wait_for_selector("#contentInput:visible")
+    auto_calls.clear()
+    fill(BODY, "Paused writing should not send an automatic request.")
+    save()
+    status("已同步")
+    assert saves[-1][1]["pauseCompanion"] is True
+    assert "Paused writing" in saves[-1][1]["content"]
+    page.wait_for_timeout(700)
+    assert not auto_calls, auto_calls
+    page.locator("#pauseCompanion").click()
+    page.evaluate("() => testAnalysis('resumed response', 'pause')")
+    assert len(streams) == count_streams + 1
+    assert styles[-1] == "short"
+    passed("paused typing and save: zero automatic calls, sync and resume work")
+    # Hold the reply until pause has cancelled the in-flight browser request.
+    page.evaluate(r"""() => {
+        const original = window.fetch;
+        window.fetch = (url, options) => {
+            if (!String(url).endsWith('/diary/companion/stream')) return original(url, options);
+            return new Promise(resolve => {
+                window.releaseLate = () => resolve(new Response('event: delta\ndata: late-message\n\n'));
+                window.inFlight = options.signal;
+            });
+        };
+        window.pendingReply = testAnalysis('in flight request', 'pause');
+    }""")
+    page.wait_for_function("() => !!window.releaseLate")
+    auto_calls.clear()
+    page.locator("#pauseCompanion").click()
+    assert page.evaluate("() => window.inFlight.aborted")
+    page.evaluate("async () => { releaseLate(); await pendingReply; }")
+    assert not auto_calls, auto_calls
+    assert "late-message" not in page.locator("body").text_content()
+    passed("pause cancels in-flight response and blocks fallback")
     login("A")
     page.wait_for_timeout(1500)
     open_diary()
     assert page.locator("#companionPreference").input_value() == "default"
+    assert page.locator("#pauseCompanion").get_attribute("aria-pressed") == "false"
     passed("reason feedback, expiry restores long-term preference and account isolation")
     assert not errors, errors
     ctx.close()

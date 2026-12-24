@@ -87,6 +87,31 @@ class DiaryWritesTest {
     }
 
     @Test
+    void pausedSavePersistsWithoutAiIndexing() {
+        var service = new DiaryServiceImpl();
+        var mapper = mock(DiaryMapper.class);
+        var memory = mock(MemoryService.class);
+        ReflectionTestUtils.setField(service, "diaryWrites", writes);
+        ReflectionTestUtils.setField(service, "diaryMapper", mapper);
+        ReflectionTestUtils.setField(service, "sysUserService", mock(SysUserService.class));
+        ReflectionTestUtils.setField(service, "memoryService", memory);
+        ReflectionTestUtils.setField(service, "aiExecutor", mock(Executor.class));
+        var user = new SysUser();
+        user.setId("A");
+        UserThreadLocal.put(user);
+        input.setPauseCompanion(true);
+        when(mapper.insert(any(Diary.class))).thenAnswer(call -> {
+            Diary diary = call.getArgument(0);
+            diary.setId("7");
+            return db.update("INSERT INTO ms_diary VALUES('7','A')");
+        });
+        assertEquals("7", service.save(input).getData());
+        verify(memory, never()).extractDiaryAsync(anyString(), anyString(), anyString());
+        verify(memory, never()).chunkDiary(anyString(), anyString(), any(), anyString());
+        assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM ms_diary", Integer.class));
+    }
+
+    @Test
     void deletionSurvivesIndexOutageAndRestart() {
         db.update("INSERT INTO ms_diary VALUES('7','A'),('8','B')");
         db.update("INSERT INTO ms_document_chunk VALUES('7','A','diary'),('8','B','diary')");

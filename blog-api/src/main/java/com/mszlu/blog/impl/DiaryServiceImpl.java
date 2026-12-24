@@ -204,7 +204,9 @@ public class DiaryServiceImpl implements DiaryService {
         diary.setUpdateDate(now);
 
         Result saved = diaryWrites.once(userId, param, () -> persistDiary(userId, param, diary, now));
-        if (!saved.isSuccess() || diary.getId() == null) return saved;
+        if (!saved.isSuccess() || diary.getId() == null || Boolean.TRUE.equals(param.getPauseCompanion())) {
+            return saved;
+        }
 
         // 情绪分析：仅普通日记异步跑（结果落库供次日对话/周月汇总）；梦境不进白天情绪统计
         if (!"dream".equals(diary.getType())) {

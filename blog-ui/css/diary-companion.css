@@ -117,3 +117,18 @@
     #madeline-chat-dialog .reply-preference {margin-right:10px; gap:0 4px}
     .reply-preference span {padding-left:0; background:none}
 }
+
+.pause-line {
+    display:flex; align-items:center; gap:10px;
+    margin:8px 18px 0 var(--inset); color:#654d59;
+    font:12px/1.4 'Microsoft YaHei',sans-serif;
+}
+.pause-companion {
+    background:#fff1de; color:#622f46; border:1px solid #ba9390;
+    border-radius:8px; padding:6px 12px; font:600 13px/1.4 'Microsoft YaHei',sans-serif;
+    white-space:nowrap; cursor:pointer;
+}
+.pause-companion:hover {background:#ffe1bc}
+.pause-companion[aria-pressed=true] {color:#fff; background:#853a56; border-color:#b87987}
+.pause-companion:disabled {opacity:.55; cursor:wait}
+#writingBar:not([hidden]) {padding:5px 6px 5px 14px}

@@ -14,6 +14,9 @@ public class DiaryParam {
     /** 同一次保存的网络重试复用，按账号隔离。 */
     private String requestId;
 
+    /** 该次保存只写入日记，不发起新的陪写分析。 */
+    private Boolean pauseCompanion;
+
     /** 标题 */
     private String title;
 

@@ -70,6 +70,69 @@
     const preferenceKey = () => 'diaryPreference:v1:' + draft.owner();
     const localDay = () => new Date().toDateString();
 
+    const pauseButtons = document.querySelectorAll('.pause-companion');
+    const pauseKey = () => 'diaryPaused:v1:' + draft.owner();
+    let paused = false;
+    let pauseEpoch = 0;
+    let once = null;
+    let activeAutoReply = null;
+
+    function canAnalyze(epoch = pauseEpoch) {
+        return epoch === pauseEpoch && !paused && !!draft.owner();
+    }
+
+    function syncPause() {
+        const owner = draft.owner();
+        let next = !owner;
+        try {
+            if (owner) next = localStorage.getItem(pauseKey()) === '1';
+        } catch {
+            next = true;
+        }
+        for (const button of pauseButtons) {
+            button.disabled = !owner;
+            button.setAttribute('aria-pressed', String(next));
+            button.textContent = next ? '恢复陪写' : '暂停陪写';
+            button.title = next ? '恢复后，继续输入会再次发送当前草稿' : '暂停本机自动回复和保存时的新分析，仍可主动聊天';
+        }
+        document.getElementById('writingHint').textContent = next ? '已暂停 · 保存不触发新分析' : 'Alt + ← → 翻页';
+        if (next === paused) return;
+        paused = next;
+        pauseEpoch++;
+        if (paused) {
+            clearTimeout(aiJudgeTimer);
+            clearTimeout(companionState.pauseTimer);
+            clearTimeout(companionState.silentRetryTimer);
+            clearTimeout(pauseTimer);
+            companionState.pendingPreRunRestart = false;
+            companionState.pendingCatchup = false;
+            companionState.lastKeyTs = 0;
+            companionState.keyEvents = [];
+            companionState.keyIntervals = [];
+            activeAutoReply?.abort();
+            window.hideGameDialog?.();
+            proactiveEventSource?.close();
+            proactiveEventSource = null;
+        } else {
+            companionState.preRunTriggered = false;
+            subscribeProactiveStream();
+        }
+    }
+    for (const button of pauseButtons) {
+        button.onclick = () => {
+            if (!draft.owner()) return;
+            try {
+                if (paused) localStorage.removeItem(pauseKey());
+                else localStorage.setItem(pauseKey(), '1');
+            } catch {
+                showToast('未能更改陪写状态，请检查浏览器存储', 'error');
+                return;
+            }
+            syncPause();
+            showToast(paused ? '已暂停自动陪写，仍可主动聊天' : '已恢复陪写，继续输入会发送当前草稿', 'success');
+        };
+    }
+
     function readPreference() {
         if (!draft.owner()) return {};
         try {
@@ -82,15 +145,18 @@
     function refreshPreference() {
         const saved = readPreference();
         const { value, style, temporary: today } = CompanionPreference.resolve(saved, localDay());
-        preference.value = value;
+        preference.value = once ? 'listen_once' : value;
         preference.disabled = !draft.owner();
         preferenceStatus.textContent = today ? (saved.listen ? '明天恢复倾听' : '明天恢复默认') : '';
-        return style;
+        if (once) preferenceStatus.textContent = '仅下一条回复 · 本页有效';
+        return once ? 'listen' : style;
     }
 
     function savePreference(value) {
         if (!draft.owner()) return;
         try {
+            once = value === 'listen_once' ? {} : null;
+            if (once) return refreshPreference();
             if (value === 'default') localStorage.removeItem(preferenceKey());
             else {
                 const saved = CompanionPreference.choose(readPreference(), value, localDay());
@@ -103,14 +169,19 @@
         }
     }
     preference.onchange = () => savePreference(preference.value);
-    draft.ready.then(refreshPreference);
+    draft.ready.then(() => {
+        refreshPreference();
+        syncPause();
+        if (canAnalyze()) subscribeProactiveStream();
+    });
     window.addEventListener('storage', e => {
+        if (e.key === pauseKey() || e.key === 'token' || !e.key) syncPause();
         if (e.key === preferenceKey() || e.key === 'token' || !e.key) refreshPreference();
     });
-    window.addEventListener('focus', refreshPreference);
+    window.addEventListener('focus', () => { refreshPreference(); if (draft.owner()) syncPause(); });
     preference.addEventListener('pointerdown', refreshPreference);
     let detectionSnapshot = null;
-    window.readCurrentDiaryText = () => draft.current() ? (detectionSnapshot || draft.text()) : '';
+    window.readCurrentDiaryText = () => canAnalyze() ? (detectionSnapshot || draft.text()) : '';
     // ===== 日记图案：每写一篇日记多一个，7 个 Celeste 图标按固定顺序 =====
     const JOURNAL_STAMPS = ['farewell', 'flag', 'goldberry', 'goldheart', 'heart', 'cassettes', 'assist'];
     // 署名是「当前登录用户」的身份，不是每日文案的一部分。
@@ -605,7 +676,9 @@
     let msgQueue = Promise.resolve();
     // Badeline 替班：面板挂载前产生的主动冒泡先排队，挂载后按顺序补说
     const pmPendingSays = [];
-    function addMadelineMessage(text, emotion, forceGameDialog) {
+    function addMadelineMessage(text, emotion, forceGameDialog, automatic = false) {
+        const epoch = pauseEpoch;
+        if (automatic && !canAnalyze()) return Promise.resolve();
         // 替班期间她的主动冒泡一律走自己的对话框（名字 / 立绘 / 音色都是她的），不再借 Madeline 的气泡
         if (PM_BADELINE_STANDIN && !forceGameDialog) {
             const bp = window.__diaryBadelinePanel;
@@ -613,7 +686,9 @@
             else pmPendingSays.push({ text: text, emotion: emotion });
             return Promise.resolve();
         }
-        msgQueue = msgQueue.then(() => doAddMadelineMessage(text, emotion, forceGameDialog)).catch(e => console.warn('说话失败:', e));
+        msgQueue = msgQueue.then(() => {
+            if (!automatic || canAnalyze(epoch)) return doAddMadelineMessage(text, emotion, forceGameDialog);
+        }).catch(e => console.warn('说话失败:', e));
         return msgQueue; // 返回队列 Promise，便于调用方 await「说完」后再做后续（如淡入金羽毛）
     }
     window.addMadelineMessage = addMadelineMessage;
@@ -1834,6 +1909,7 @@ function inferReplyEmotion(text) {
     }
 
     async function showBubble(text, emotion) {
+        if (!canAnalyze()) return;
         if (isBubbling) return;
         isBubbling = true;
 
@@ -1881,26 +1957,26 @@ function inferReplyEmotion(text) {
     // 主动说话的归属：她本人（替班或面板打开）在场时，同一批主动台词走她的渲染，
     // 否则仍交给 Madeline —— 触发机制是同一套，只是把话交给当前在场的人
     async function companionSay(msg, emotion) {
+        if (!(await draft.ready) || !canAnalyze()) return;
         const p = window.__diaryBadelinePanel;
         if (p && (p.isOpen() || PM_BADELINE_STANDIN)) {
             p.say(msg);
             return;
         }
-        await addMadelineMessage(msg, emotion || '默认');
+        await addMadelineMessage(msg, emotion || '默认', false, true);
     }
     
     function subscribeProactiveStream() {
-        if (!BASE_URL || !draft.current()) return;
+        if (!BASE_URL || !canAnalyze() || proactiveEventSource) return;
         const token = localStorage.getItem('token');
         if (!token) return;
         
-        if (proactiveEventSource) {
-            proactiveEventSource.close();
-        }
+        const epoch = pauseEpoch;
         
         proactiveEventSource = new EventSource(BASE_URL + '/proactive/stream?token=' + encodeURIComponent(token));
         
         proactiveEventSource.addEventListener('bubble', async (e) => {
+            if (!canAnalyze(epoch)) return;
             try {
                 const data = JSON.parse(e.data);
                 const msg = data.message.trim();
@@ -1915,6 +1991,7 @@ function inferReplyEmotion(text) {
         });
         
         proactiveEventSource.onerror = () => {
+            if (!canAnalyze(epoch)) return;
             console.warn('主动消息流断开，5s 后重连');
             if (proactiveEventSource) proactiveEventSource.close();
             proactiveEventSource = null;
@@ -1922,8 +1999,7 @@ function inferReplyEmotion(text) {
         };
     }
     
-    // 页面加载时订阅
-    subscribeProactiveStream();
+    // 等账号与暂停状态恢复后再订阅。
 
     // P3.3 新增：页面加载时恢复 Madeline 情绪状态
     (async function restoreEmotionState() {
@@ -2154,11 +2230,14 @@ function inferReplyEmotion(text) {
         if (t.length <= companionState.lastAnalyzedLen || t.length < REALTIME_CONFIG.PAUSE_MIN_LEN) return;
         companionState.lastAnalyzedLen = t.length;
         companionState.lastJudgeTime = Date.now();
-        setTimeout(() => { triggerAiAnalysis(t, 'catchup'); }, 600);
+        const epoch = pauseEpoch;
+        setTimeout(() => { if (canAnalyze(epoch)) triggerAiAnalysis(t, 'catchup'); }, 600);
     }
 
     // ===== 触发 AI 分析（真流式：边生成边逐句说；失败回退整段接口） =====
     async function triggerAiAnalysis(text, triggerType) {
+        if (!canAnalyze()) return;
+        const epoch = pauseEpoch;
         // 正常路径：isAiPending 和 REPLYING 都要挡
         // 例外：pendingPreRunRestart=true（预跑期间被中断重启）→ 允许进入
         const isPreRunRestart = !!companionState.pendingPreRunRestart;
@@ -2171,6 +2250,25 @@ function inferReplyEmotion(text) {
         companionState.pendingCatchup = false;
         companionState.lastAnalyzedText = text;
         companionState.lastAnalyzedLen = text.length;
+        const abortCtrl = new AbortController();
+        activeAutoReply = abortCtrl;
+        try {
+            await requestReply(text, triggerType, isPreRunRestart, abortCtrl, epoch);
+        } finally {
+            if (activeAutoReply === abortCtrl) {
+                activeAutoReply = null;
+                if (companionState.preRunAbort === abortCtrl) {
+                    companionState.preRunAbort = null;
+                    companionState.abortOwner = null;
+                }
+                releaseReply();
+            }
+        }
+    }
+
+    async function requestReply(text, triggerType, isPreRunRestart, abortCtrl, epoch) {
+        const stale = () => abortCtrl.signal.aborted || !canAnalyze(epoch);
+        const choice = once;
         // 只送「她还没回应过的那一段」给后端：旧段落已经在会话记忆里了，不必重读。
         // 编辑导致前缀对不上（中间删改）时退回整篇，保证内容不丢。
         const replied = companionState.repliedText || '';
@@ -2251,7 +2349,7 @@ function inferReplyEmotion(text) {
             companionState.keyEvents = [];
 
             // v3 预跑：用 AbortController 存句柄，供 input handler 触发中断
-            const abortCtrl = new AbortController();
+            abortCtrl.signal.addEventListener('abort', () => streamer?.cancel(), {once:true});
             companionState.preRunAbort = abortCtrl;
             companionState.abortOwner = 'madeline';   // 打断/继续派回这一轮的主人
 
@@ -2280,6 +2378,7 @@ function inferReplyEmotion(text) {
                 return v.charAt(0) === ' ' ? v.slice(1) : v;
             };
             const parseFrames = (chunk) => {
+                if (stale()) return;
                 frameBuf += chunk;
                 let idx;
                 while ((idx = frameBuf.indexOf('\n\n')) !== -1) {
@@ -2374,6 +2473,7 @@ function inferReplyEmotion(text) {
             // 收尾：把最后不足一帧的残余解完（服务端每帧都以 \n\n 结尾，这里兜底）
             parseFrames(decoder.decode());
 
+            if (stale()) return;
             if (streamBroke && !doneReceived && lastSeq > 0 && replaySessionId) {
                 let recovered = false;
                 try {
@@ -2383,6 +2483,7 @@ function inferReplyEmotion(text) {
                     });
                     if (replayTurnId !== null) q.set('turnId', String(replayTurnId));
                     const rr = await apiFetch('/diary/companion/stream/replay?' + q.toString(), {
+                        signal: abortCtrl.signal,
                         headers: token ? { 'Authorization': token } : {}
                     });
                     if (rr.ok && rr.body) {
@@ -2420,6 +2521,7 @@ function inferReplyEmotion(text) {
                 if (!recovered) { if (streamer) streamer.cancel(); throw new Error('断流且续读不可用'); }
             }
             // 后端说忙：这轮由别的请求负责，直接放弃（绝不走整段回退再调一次 AI）
+            if (stale()) return;
             if (busy) {
                 companionState.pendingCatchup = false;
                 releaseReply();
@@ -2441,6 +2543,11 @@ function inferReplyEmotion(text) {
             if (streamer) {
                 streamer.finish();
                 await streamer.done;
+                if (stale()) return;
+                if (choice && once === choice) {
+                    once = null;
+                    refreshPreference();
+                }
                 if (replyMeta && feedbackRow?.isConnected && draft.current()) {
                     attachReplyFeedback(feedbackRow, replyMeta);
                 }
@@ -2456,7 +2563,7 @@ function inferReplyEmotion(text) {
             return;
         } catch (e) {
             // v3 预跑中断：AbortController.abort() 是预期行为，跳过回退接口，等 finally 里 pendingPreRunRestart 重启
-            if (e && (e.name === 'AbortError' || e.code === 20)) {
+            if (stale() || (e && (e.name === 'AbortError' || e.code === 20))) {
                 if (streamer) streamer.cancel();   // 旧这轮被中断：立刻收口，别让它继续打字或堵住后面的话
                 console.info('[v3 prerun] stream aborted, waiting restart');
                 return;
@@ -2467,31 +2574,29 @@ function inferReplyEmotion(text) {
 
         // —— 回退：原整段接口（同样只送未回应过的新内容） ——
         try {
+            // 旧接口不支持单次倾听。保留选择，等待下一次成功的流式回复。
+            if (stale() || choice) return;
             const res = await api('/diary/companion', 'POST', { draft: delta || text });
+            if (stale()) return;
             let shown = false;
             if (res.success && res.data) {
                 const feedback = res.data.feedback || '';
                 const emotion = res.data.emotion || '默认';
                 const userEmotion = res.data.userEmotion || emotion;
-                if (feedback && !isRepeatedSpeech(feedback)) { rememberSpeech(feedback); addMadelineMessage(feedback, emotion); shown = true; }
+                if (feedback && !isRepeatedSpeech(feedback)) { rememberSpeech(feedback); addMadelineMessage(feedback, emotion, false, true); shown = true; }
                 finishMeta(userEmotion);
                 if (shown) companionState.repliedText = text;
             }
             // AI 整条链路都没给出回应，而内容涉及痛苦：本地兜底一句，绝不能让人写进黑暗里没人应
             if (!shown) localComfort(text);
         } catch (e) {
+            if (stale()) return;
             console.warn('AI 分析失败:', e);
             localComfort(text);
         } finally {
-            // 统一释放决策锁：无论成功/失败/中断，都在这里解冻并决定是否补读
-            // v3 预跑：先清 abort 句柄（否则下次 input 又会误判「还在预跑」）
-            companionState.preRunAbort = null;
-            if (companionState.abortOwner === 'madeline') companionState.abortOwner = null;
-            releaseReply();
-
             // v3 预跑重启：input handler 在 REPLYING 阶段触发了 abort 并设了 pendingPreRunRestart
             // 旧请求已结束，这里立刻起新请求（带 interrupt=true），让后端 mark 旧的 + acquire 新的
-            if (companionState.pendingPreRunRestart) {
+            if (!stale() && companionState.pendingPreRunRestart) {
                 companionState.pendingPreRunRestart = false;
                 const t = contentInput.value.trim();
                 if (t.length >= REALTIME_CONFIG.PRERUN_MIN_LEN) {
@@ -2502,7 +2607,7 @@ function inferReplyEmotion(text) {
             }
 
             // v1 扩展：保存触发后，Madeline 反应结束 → 自动判断是否出羽毛
-            if (triggerType === 'save' && window.featherTrigger && window.featherTrigger.isBadMood(companionState.currentEmotion)) {
+            if (!stale() && triggerType === 'save' && window.featherTrigger && window.featherTrigger.isBadMood(companionState.currentEmotion)) {
                 window.featherTrigger.requestFromSave(companionState.currentEmotion);
             }
         }
@@ -2555,6 +2660,7 @@ function inferReplyEmotion(text) {
     // v2 辅助：计算 deleteRetypeRatio（delete 后 1s 内出现 insert 视为"重输"）
     let recentDeleteAt = 0;
     contentInput.addEventListener('input', (e) => {
+        if (!canAnalyze()) return;
         const now = Date.now();
         companionState.typingSignal.lastInputAt = now;
 
@@ -2854,7 +2960,7 @@ function inferReplyEmotion(text) {
             fire.insertBefore(sm, fire.firstChild);
         }
     }
-    function onSaveStreak() {
+    function onSaveStreak(epoch) {
         const today = new Date().toDateString();
         const last = localStorage.getItem('diaryLastSaveDate') || '';
         const prev = parseInt(localStorage.getItem('diaryStreak') || '0');
@@ -2869,23 +2975,24 @@ function inferReplyEmotion(text) {
         localStorage.setItem('diaryLastSaveDate', today);
         const total = parseInt(localStorage.getItem('diarySaveCount') || '0');
         updateBonfire({ total: total, streak: streak });
+        refreshShopUI();
+        if (!canAnalyze(epoch)) return;
         const lines3 = ['三天了！篝火生起来了……我们在这里扎营了。', '连续三天！山上的篝火最温暖。'];
         const lines7 = ['一周了！你真的坚持下来了……我很感动。', '七天连续，这篝火够照亮整个山脊了。'];
         const lines30 = ['三十天……你已经是山上的老朋友了。', '传说连续写三十天日记的人，能看见山顶的星星。'];
         if (streak === 3) addMadelineMessage(lines3[Math.floor(Math.random() * lines3.length)], '可爱');
         if (streak === 7) addMadelineMessage(lines7[Math.floor(Math.random() * lines7.length)], '可爱');
         if (streak === 30) addMadelineMessage(lines30[Math.floor(Math.random() * lines30.length)], '可爱');
-
-        refreshShopUI();
     }
     // ===== 保存日记（含最终分析 + 状态重置） =====
-    async function respondToSave(title, content) {
+    async function respondToSave(title, content, epoch) {
+        if (!canAnalyze(epoch)) return;
         // 总结和动画独立于保存确认；模型超时不能卡住下一次保存。
         const sum = await api('/diary/summary', 'POST', { title, content }, 30000);
-        if (!draft.current() || !sum?.success || !sum.data?.message) return;
+        if (!canAnalyze(epoch) || !sum?.success || !sum.data?.message) return;
         const emotion = sum.data.emotion || '默认';
-        await addMadelineMessage(sum.data.message, emotion);
-        if (draft.current() && window.featherTrigger?.isBadMood(emotion)) {
+        await addMadelineMessage(sum.data.message, emotion, false, true);
+        if (canAnalyze(epoch) && window.featherTrigger?.isBadMood(emotion)) {
             window.featherTrigger.requestFromSave(emotion);
         }
     }
@@ -2899,6 +3006,8 @@ function inferReplyEmotion(text) {
         const sent = draft.beginSave();
         if (!sent) return;
         const payload = sent.payload;
+        const epoch = pauseEpoch;
+        if (paused) payload.pauseCompanion = true;
         savingDiary = true;
         cancelEdit.disabled = true;
         if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
@@ -2916,33 +3025,33 @@ function inferReplyEmotion(text) {
                 companionState.lastAnalyzedLen = 0;
                 companionState.emotionHistory = [];
                 updateThemeByEmotion('默认');
-                respondToSave(title, content).catch(() => {});
+                respondToSave(title, content, epoch).catch(() => {});
                 setTimeout(() => {
-                    if (draft.current() && typeof proactiveBubble === 'function') proactiveBubble();
+                    if (canAnalyze(epoch) && typeof proactiveBubble === 'function') proactiveBubble();
                 }, 2000);
 
                 // ---- 困境检测 → 生成课件写进 berryos 桌面格子 ----
                 // 节流：同一次保存只触发一次；日记页不弹、不加载播放器，只把结果写进缓存
-                if (window.BerryDetect && window.BerryPPTGen && !window._pptTriggeredThisSession) {
+                if (canAnalyze(epoch) && window.BerryDetect && window.BerryPPTGen && !window._pptTriggeredThisSession) {
                     window._pptTriggeredThisSession = true;
                     detectionSnapshot = payload.content;
                     setTimeout(async function () {
                         try {
-                            if (draft.current()) await window.BerryPPTGen.triggerAndGenerate();
+                            if (canAnalyze(epoch)) await window.BerryPPTGen.triggerAndGenerate();
                         } catch (e) { /* 失败不打断保存流程 */ }
                         finally { detectionSnapshot = null; }
                     }, 4000);
                 }
-                pmCelebrate();
+                if (canAnalyze(epoch)) pmCelebrate();
                 if (!payload.id) {
                     const saveCnt = parseInt(localStorage.getItem('diarySaveCount') || '0') + 1;
                     localStorage.setItem('diarySaveCount', String(saveCnt));
                     syncBerryBalance();
-                    pmMilestone(saveCnt);
+                    if (canAnalyze(epoch)) pmMilestone(saveCnt);
                     playBerrySound();
                     renderCoverStamps();
                 }
-                onSaveStreak();
+                onSaveStreak(epoch);
             } else {
                 draft.failed();
                 showToast(res.msg || '保存失败', 'error');
@@ -4053,11 +4162,13 @@ function inferReplyEmotion(text) {
     const pauseLines = ['写到一半停下来也没关系，我等你。', '慢慢想，字会自己来的。', '深呼吸一下……我在旁边呢。'];
     contentInput.addEventListener('input', () => {
         clearTimeout(pauseTimer);
+        if (!canAnalyze()) return;
         pauseTimer = setTimeout(() => {
+            if (!canAnalyze()) return;
             if (chatOpen || !contentInput.value.trim()) return;
             if (performance.now() - lastPauseCare < 5 * 60 * 1000) return;
             lastPauseCare = performance.now();
-            addMadelineMessage(pauseLines[Math.floor(Math.random() * pauseLines.length)], '可爱');
+            addMadelineMessage(pauseLines[Math.floor(Math.random() * pauseLines.length)], '可爱', false, true);
         }, 25000);
     });
 
